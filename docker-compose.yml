@@ -139,5 +139,29 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  # Sob demanda: docker compose --profile load run --rm -e PROFILE=smoke load
+  # Simulador de uso (k6). Exige o ADMIN (seed). Perfis: smoke, steady, ramp
+  # e spike. O resumo JSON vai para load/results/ (precisa ser gravável pelo
+  # usuário do k6, uid 12345).
+  load:
+    profiles: ["load"]
+    image: grafana/k6:2.4.0
+    command: ["run", "/load/simulador.js"]
+    working_dir: /load
+    volumes:
+      - ./load:/load:ro
+      - ./load/results:/load/results
+    environment:
+      BASE_URL: http://traefik
+      PROFILE: ${PROFILE:-steady}
+      DURATION: ${DURATION:-10m}
+      ERROR_RATE: ${ERROR_RATE:-0.05}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@treinadesk.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-troque-esta-senha}
+      SIM_PASSWORD: ${SIM_PASSWORD:-simulador-carga-123}
+      SUMMARY_DIR: /load/results
+    depends_on:
+      - traefik
+
 volumes:
   pgdata:
