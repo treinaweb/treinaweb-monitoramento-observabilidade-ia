@@ -1,0 +1,27 @@
+# Segredos: nenhum .env entra na imagem (a configuração vem do ambiente).
+.env
+.env.*
+!.env.example
+
+# Gerados ou reinstalados dentro do build.
+node_modules
+dist
+src/generated
+coverage
+*.tsbuildinfo
+
+# Fora do runtime.
+.git
+.github
+.agents
+.claude
+.windsurf
+openspec
+prompts-specs
+docs
+test
+scripts
+*.md
+Dockerfile
+docker-compose*.yml
+.dockerignore

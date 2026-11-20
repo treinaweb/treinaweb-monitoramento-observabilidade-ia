@@ -1,0 +1,143 @@
+# Ambiente de produção local: várias réplicas da API atrás de um balanceador.
+#
+#   docker compose up -d --wait                  # sobe tudo (3 réplicas)
+#   docker compose up -d --wait --scale api=5    # escala
+#   docker compose --profile seed run --rm seed  # ADMIN + dados de teste
+#   docker compose down -v                       # derruba e apaga o banco
+#
+# Tudo que é específico do Docker (descoberta das réplicas, labels do Traefik,
+# healthchecks) fica aqui. A imagem da API não sabe que roda no Compose: só
+# lê variáveis de ambiente.
+#
+# Variáveis lidas do .env da raiz (interpolação do Compose): JWT_ACCESS_SECRET
+# (obrigatória), JWT_ACCESS_EXPIRES_IN, REFRESH_TOKEN_TTL_DAYS, ADMIN_EMAIL,
+# ADMIN_PASSWORD e API_REPLICAS. O DATABASE_URL do .env NÃO é usado aqui: os
+# containers falam com o serviço postgres pela rede do Compose.
+name: treinadesk
+
+x-database-url: &database-url postgresql://treinadesk:treinadesk@postgres:5432/treinadesk
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: treinadesk
+      POSTGRES_PASSWORD: treinadesk
+      POSTGRES_DB: treinadesk
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    # Publicado só para inspeção (psql, Prisma Studio); 5433 para não
+    # conflitar com um Postgres local na 5432.
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U treinadesk -d treinadesk"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Job único: aplica as migrations antes de qualquer réplica subir.
+  migrate:
+    build:
+      context: .
+      target: tools
+    image: treinadesk-api:tools
+    command: ["npx", "prisma", "migrate", "deploy"]
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      target: runtime
+    image: treinadesk-api:runtime
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: *database-url
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?defina JWT_ACCESS_SECRET no .env}
+      JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-7}
+    # Sem "ports": as réplicas só são acessíveis pelo Traefik.
+    deploy:
+      replicas: ${API_REPLICAS:-3}
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    # tini como PID 1: repassa o SIGTERM ao node e recolhe processos zumbis.
+    init: true
+    stop_grace_period: 15s
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+      start_interval: 1s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.api.rule=PathPrefix(`/`)
+      - traefik.http.routers.api.entrypoints=web
+      - traefik.http.services.api.loadbalancer.server.port=3000
+      - traefik.http.services.api.loadbalancer.healthcheck.path=/health/ready
+      - traefik.http.services.api.loadbalancer.healthcheck.interval=5s
+      - traefik.http.services.api.loadbalancer.healthcheck.timeout=3s
+
+  traefik:
+    image: traefik:v3.6
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=treinadesk_default
+      - --entrypoints.web.address=:80
+      # Dashboard sem autenticação: aceitável só neste ambiente local.
+      - --api.dashboard=true
+      - --api.insecure=true
+      - --ping=true
+    ports:
+      - "8080:80"
+      - "8081:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      - api
+
+  # Sob demanda: docker compose --profile seed run --rm seed
+  # NODE_ENV=development para o prisma/seed.ts carregar também os dados de teste.
+  seed:
+    profiles: ["seed"]
+    image: treinadesk-api:tools
+    build:
+      context: .
+      target: tools
+    command: ["npm", "run", "seed"]
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: *database-url
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@treinadesk.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-troque-esta-senha}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
