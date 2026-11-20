@@ -1,10 +1,7 @@
-# Projeto Prático: Construindo APIs com NestJS e IA
+# Curso: IA Para Devs - Observabilidade e Monitoramento com IA
 
-Esse repositório contem o código-fonte produzido durante as aulas do projeto prático "TreinaDesk - API de Helpdesk com SDD" da TreinaWeb.
+Esse repositório contem o código-fonte produzido durante as aulas do curso de Observabilidade e Monitoramento com IA da [TreinaWeb](https://www.treinaweb.com.br/).
 
-A API também é o backend do curso de Next.js que consome APIs: rode-a localmente e construa o frontend em um projeto separado.
-
-- Repositório da API: https://github.com/treinaweb/treinaweb-treinadesk
 - Coleção de endpoints para o Insomnia: [`endpoints-treinadesk-api.yaml`](endpoints-treinadesk-api.yaml) (importe em *Insomnia → Import*)
 
 ## Rodando localmente
@@ -42,11 +39,11 @@ docker compose up -d --wait                   # build + postgres + migrate + 3 r
 docker compose --profile seed run --rm seed   # opcional: ADMIN + usuários e dados de teste
 ```
 
-| Endereço | O que é |
-| --- | --- |
+| Endereço              | O que é                                                |
+| --------------------- | ------------------------------------------------------ |
 | http://localhost:8080 | API pelo balanceador (ex.: http://localhost:8080/docs) |
-| http://localhost:8081 | Dashboard do Traefik (sem autenticação; só local) |
-| `localhost:5433` | Postgres do ambiente (`treinadesk`/`treinadesk`) |
+| http://localhost:8081 | Dashboard do Traefik (sem autenticação; só local)      |
+| `localhost:5433`      | Postgres do ambiente (`treinadesk`/`treinadesk`)       |
 
 As réplicas não publicam porta; o acesso é sempre pelo balanceador. Para ver o rodízio, chame várias vezes `curl localhost:8080/health/live`: o campo `instance` muda a cada resposta.
 
@@ -64,19 +61,37 @@ docker compose down -v                        # para tudo e apaga o banco
 - **Limites**: cada réplica tem `0.5` CPU e `512M` de memória (`deploy.resources` no `docker-compose.yml`), para a diferença ao escalar ficar visível. Cada réplica abre até 10 conexões no Postgres (`max_connections=100`), então dezenas de réplicas esgotam o banco.
 - **Smoke test**: `scripts/smoke-producao-local.sh` verifica a imagem e o ambiente (rode depois de `docker compose down -v && docker compose up -d --wait`).
 
-## Lista de Commits
+## Simulador de carga
 
-| Commit | Link |
-| --- | --- |
-| video 2 - Configurando ambiente | [17a38bd](https://github.com/treinaweb/treinaweb-treinadesk/commit/17a38bd535ede5b299a7de43959e9f8791b83f63) |
-| Integração prisma + banco de dados | [a22f794](https://github.com/treinaweb/treinaweb-treinadesk/commit/a22f79403c1d651fce1347522c3c1048d343d17d) |
-| instalação OpenSpec | [d42da72](https://github.com/treinaweb/treinaweb-treinadesk/commit/d42da725aa70b7836477065f7e7b3b8842675a89) |
-| configuração prd e claude.md | [6de4a60](https://github.com/treinaweb/treinaweb-treinadesk/commit/6de4a601ba8c2cc6521437cb46b20c22383b1d84) |
-| Implementação Spec 1 | [bd851d7](https://github.com/treinaweb/treinaweb-treinadesk/commit/bd851d71f81f9fab0ae273028dc1a66e608c3304) |
-| implementação spec 2 - autenticação | [1cd2627](https://github.com/treinaweb/treinaweb-treinadesk/commit/1cd26275790c4d99e3d196fd14209922ebcb8d28) |
-| implementação spec 3 | [caa4b0b](https://github.com/treinaweb/treinaweb-treinadesk/commit/caa4b0bfbffb317f9709fc21d7211f01d39b4d28) |
-| implementação spec 04 | [5035532](https://github.com/treinaweb/treinaweb-treinadesk/commit/50355327f2e381223b475ef2ed2f9e5b5b0e475f) |
-| test(comments): testes dos cenários da change 005 | [18e1395](https://github.com/treinaweb/treinaweb-treinadesk/commit/18e1395c1858137570a128514d7016a7b222871d) |
-| feat(comments): comentários públicos e notas internas em tickets | [4f2822e](https://github.com/treinaweb/treinaweb-treinadesk/commit/4f2822e225f915a75f31b7ede1742e899b0f9dde) |
-| API Treinadesk v1 | [55e9d48](https://github.com/treinaweb/treinaweb-treinadesk/commit/55e9d4850f1d5b2b2826a2d972270edbf919b873) |
-| build: converte a API para ESM para rodar na Vercel | [62dc406](https://github.com/treinaweb/treinaweb-treinadesk/commit/62dc406b30030c67472c515abe42d6fd81612ecf) |
+Gera uso realista da API para alimentar métricas, logs e dashboards: **clientes** se cadastram, abrem tickets, respondem e fecham; uma **equipe de atendentes** disputa a fila, comenta (inclusive notas internas) e muda status; o **administrador** consulta usuários e tickets. Escrito para o [k6](https://grafana.com/docs/k6/) (`load/simulador.js`) e executado pela imagem `grafana/k6`, sem instalar nada.
+
+Pré-requisito: o ambiente de produção local no ar e o ADMIN criado (o simulador cria os próprios atendentes e categorias a partir dele):
+
+```bash
+docker compose up -d --wait
+docker compose --profile seed run --rm -e NODE_ENV=production seed   # só o ADMIN (ou sem -e: ADMIN + dados de teste)
+```
+
+```bash
+docker compose --profile load run --rm -e PROFILE=smoke load    # 30s; falha se algo quebrar
+docker compose --profile load run --rm load                     # steady por 10 min (DURATION=30m ...)
+docker compose --profile load run --rm -e PROFILE=ramp load     # sobe até saturar (10 min)
+docker compose --profile load run --rm -e PROFILE=spike load    # pico curto (5 min)
+```
+
+| Perfil            | Forma da carga                                        | Reprova a execução?                                   |
+| ----------------- | ----------------------------------------------------- | ----------------------------------------------------- |
+| `smoke`           | ~1 visita de cliente/s, 2 atendentes, 30s             | Sim: 5xx, falha de conexão ou operação não exercitada |
+| `steady` (padrão) | ~3 visitas/s, 3 atendentes, `DURATION` (padrão `10m`) | Não                                                   |
+| `ramp`            | 1 → 60 visitas/s em 8 min, mantém 2 min               | Não                                                   |
+| `spike`           | 2 visitas/s, salta para 30/s por 1 min, volta         | Não                                                   |
+
+Variáveis (com `-e` no `docker compose run` ou no `.env`): `PROFILE`, `DURATION`, `ERROR_RATE` (fração de visitas com erro de cliente — 400, 401, 403, 404 e 422 —, padrão `0.05`), `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `SIM_PASSWORD` e `BASE_URL`.
+
+- **Tráfego identificável**: `User-Agent: treinadesk-simulator/1.0`, usuários `sim-*@carga.local`, tickets e categorias com o prefixo `[sim]`. Os 409 que aparecem são reais: atendentes disputando o mesmo ticket entre réplicas.
+- **Resumo**: ao final, requisições, taxa de respostas inesperadas, status e latência (média, p95, máximo) por operação; o JSON fica em `load/results/summary-<perfil>.json`. As métricas usam o template da rota (`GET /tickets/:id`), não a URL.
+- **Clientes em modelo aberto**: as visitas chegam no ritmo do perfil mesmo com a API lenta — a saturação aparece como latência e `iterações descartadas`, em vez de se esconder.
+- **CPU compartilhada**: o k6 roda na mesma máquina das réplicas; no `ramp`, parte da saturação pode vir dele. Para separar, rode o k6 em outra máquina contra `BASE_URL=http://<host>:8080`.
+- **Fora do Compose**: `k6 run -e BASE_URL=http://localhost:8080 -e ADMIN_EMAIL=... -e ADMIN_PASSWORD=... load/simulador.js`.
+- **Dados acumulam** a cada execução (a API não tem rotas de exclusão); `docker compose down -v` zera o ambiente.
+- **Verificação**: `scripts/verify-simulador.sh` (recria o ambiente do zero e testa os cenários do simulador).
