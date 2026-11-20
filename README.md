@@ -31,6 +31,39 @@ Usuários de teste (senha `senhaSegura123`): `ana@teste.com` (CUSTOMER), `bia@te
 
 Testes: `npm test` (unitários) e `npm run test:e2e` (e2e — **apagam os dados do banco do `.env`**; rode `npm run seed` depois).
 
+## Ambiente de produção local (várias réplicas)
+
+Simula produção na sua máquina: a mesma imagem da API roda em **3 réplicas** atrás do [Traefik](https://traefik.io/), com Postgres próprio e migrations aplicadas antes de as réplicas subirem. É a base para as aulas de observabilidade. A imagem não depende do Docker: tudo que é específico do ambiente fica no `docker-compose.yml`, e a aplicação só lê variáveis de ambiente.
+
+Pré-requisito: Docker com o plugin Compose v2 (`docker compose version`). O Compose lê o `.env` da raiz e exige `JWT_ACCESS_SECRET` (veja o `.env.example`).
+
+```bash
+docker compose up -d --wait                   # build + postgres + migrate + 3 réplicas + Traefik
+docker compose --profile seed run --rm seed   # opcional: ADMIN + usuários e dados de teste
+```
+
+| Endereço | O que é |
+| --- | --- |
+| http://localhost:8080 | API pelo balanceador (ex.: http://localhost:8080/docs) |
+| http://localhost:8081 | Dashboard do Traefik (sem autenticação; só local) |
+| `localhost:5433` | Postgres do ambiente (`treinadesk`/`treinadesk`) |
+
+As réplicas não publicam porta; o acesso é sempre pelo balanceador. Para ver o rodízio, chame várias vezes `curl localhost:8080/health/live`: o campo `instance` muda a cada resposta.
+
+```bash
+docker compose up -d --wait --scale api=5     # escala (ou API_REPLICAS=5 no .env)
+docker stop treinadesk-api-2                  # derruba uma réplica; o Traefik tira ela do rodízio
+docker compose up -d --wait                   # volta ao número configurado
+docker compose logs -f api                    # logs de todas as réplicas
+docker compose down                           # para tudo (mantém o banco)
+docker compose down -v                        # para tudo e apaga o banco
+```
+
+- **Saúde**: `GET /health/live` (processo de pé, não consulta o banco) e `GET /health/ready` (banco respondendo; `503` se não). São usadas pelos healthchecks e pelo Traefik e ficam fora do Swagger.
+- **Encerramento gracioso**: ao receber `SIGTERM` (`docker stop`, scale down), a réplica conclui as requisições em andamento e sai com código `0`.
+- **Limites**: cada réplica tem `0.5` CPU e `512M` de memória (`deploy.resources` no `docker-compose.yml`), para a diferença ao escalar ficar visível. Cada réplica abre até 10 conexões no Postgres (`max_connections=100`), então dezenas de réplicas esgotam o banco.
+- **Smoke test**: `scripts/smoke-producao-local.sh` verifica a imagem e o ambiente (rode depois de `docker compose down -v && docker compose up -d --wait`).
+
 ## Lista de Commits
 
 | Commit | Link |
