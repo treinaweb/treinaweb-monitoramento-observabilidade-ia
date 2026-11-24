@@ -1,7 +1,13 @@
-import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { hostname } from 'node:os';
 import { Public } from '../auth/public.decorator.js';
+import { logEvent } from '../logging/events.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const DATABASE_TIMEOUT_MS = 2000;
@@ -14,6 +20,10 @@ const DATABASE_TIMEOUT_MS = 2000;
 @ApiExcludeController()
 @Controller('health')
 export class HealthController {
+  private readonly logger = new Logger(HealthController.name);
+  // Último resultado desta instância: os eventos saem só na mudança.
+  private databaseUp = true;
+
   constructor(private readonly prisma: PrismaService) {}
 
   // Liveness: o processo atende requisições. Não consulta o banco, para que
@@ -23,11 +33,13 @@ export class HealthController {
     return { status: 'ok', instance: hostname() };
   }
 
-  // Readiness: a instância pode receber tráfego. O erro do banco é descartado
-  // e nunca vai para a resposta (pode conter host, usuário e senha).
+  // Readiness: a instância pode receber tráfego. Do erro do banco só se usa o
+  // código, no log: a mensagem pode conter host, usuário e senha.
   @Get('ready')
   async ready() {
-    if (!(await this.isDatabaseUp())) {
+    const failure = await this.checkDatabase();
+    this.logTransition(failure);
+    if (failure) {
       throw new ServiceUnavailableException({
         status: 'error',
         checks: { database: 'down' },
@@ -36,14 +48,28 @@ export class HealthController {
     return { status: 'ok', checks: { database: 'up' } };
   }
 
-  private async isDatabaseUp(): Promise<boolean> {
+  private logTransition(failure: string | null): void {
+    const databaseUp = failure === null;
+    if (databaseUp === this.databaseUp) {
+      return;
+    }
+    this.databaseUp = databaseUp;
+    if (failure === null) {
+      logEvent(this.logger, 'health.database.up', {});
+    } else {
+      logEvent(this.logger, 'health.database.down', { code: failure });
+    }
+  }
+
+  // null = o banco respondeu; senão, o código da falha.
+  private async checkDatabase(): Promise<string | null> {
     let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<false>((resolve) => {
-      timer = setTimeout(() => resolve(false), DATABASE_TIMEOUT_MS);
+    const timeout = new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve('TIMEOUT'), DATABASE_TIMEOUT_MS);
     });
     const query = this.prisma.$queryRaw`SELECT 1`.then(
-      () => true,
-      () => false,
+      () => null,
+      (error: unknown) => failureCode(error),
     );
     try {
       return await Promise.race([query, timeout]);
@@ -51,4 +77,9 @@ export class HealthController {
       clearTimeout(timer);
     }
   }
+}
+
+function failureCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  return typeof code === 'string' ? code : 'UNKNOWN';
 }
