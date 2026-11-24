@@ -1,6 +1,7 @@
 import {
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
   UnauthorizedException,
   UnprocessableEntityException,
@@ -8,6 +9,7 @@ import {
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto.js';
 import { Paginated } from '../common/dto/paginated.js';
 import { Prisma, Role } from '../generated/prisma/client.js';
+import { logEvent } from '../logging/events.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateUserDto } from './dto/create-user.dto.js';
 import { PasswordHasher } from './password-hasher.js';
@@ -26,6 +28,8 @@ export type PublicUser = Prisma.UserGetPayload<{
 
 @Injectable()
 export class UsersService {
+  private readonly logger = new Logger(UsersService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly passwordHasher: PasswordHasher,
@@ -38,7 +42,7 @@ export class UsersService {
     const passwordHash = await this.passwordHasher.hash(dto.password);
 
     try {
-      return await this.prisma.user.create({
+      const user = await this.prisma.user.create({
         data: {
           name: dto.name,
           email: dto.email,
@@ -47,6 +51,11 @@ export class UsersService {
         },
         select: publicUserSelect,
       });
+      logEvent(this.logger, 'user.created', {
+        targetUserId: user.id,
+        targetRole: user.role,
+      });
+      return user;
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -101,18 +110,24 @@ export class UsersService {
     try {
       // Papel novo e revogação das sessões são efetivados juntos: o refresh
       // antigo passa a dar 401 e o novo papel vale no próximo login.
-      return await this.prisma.$transaction(async (tx) => {
+      const result = await this.prisma.$transaction(async (tx) => {
         const user = await tx.user.update({
           where: { id: targetId },
           data: { role },
           select: publicUserSelect,
         });
-        await tx.refreshToken.updateMany({
+        const revoked = await tx.refreshToken.updateMany({
           where: { userId: targetId, revokedAt: null },
           data: { revokedAt: new Date() },
         });
-        return user;
+        return { user, revokedCount: revoked.count };
       });
+      logEvent(this.logger, 'user.role_changed', {
+        targetUserId: targetId,
+        targetRole: result.user.role,
+        revokedCount: result.revokedCount,
+      });
+      return result.user;
     } catch (error) {
       if (
         error instanceof Prisma.PrismaClientKnownRequestError &&

@@ -1,7 +1,8 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { randomBytes } from 'node:crypto';
 import { Prisma } from '../generated/prisma/client.js';
+import { logEvent } from '../logging/events.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PasswordHasher } from '../users/password-hasher.js';
 import { AccessTokenPayload } from './authenticated-user.js';
@@ -15,7 +16,10 @@ export interface TokenPair {
 type TokenOwner = Pick<AccessTokenPayload, 'email' | 'role'> & { id: string };
 
 type RotationResult =
-  { ok: true; user: TokenOwner; refreshToken: string } | { ok: false };
+  | { ok: true; user: TokenOwner; refreshToken: string }
+  | { ok: false; reason: 'unknown' }
+  | { ok: false; reason: 'expired'; userId: string }
+  | { ok: false; reason: 'reused'; userId: string; revokedCount: number };
 
 const DEFAULT_REFRESH_TOKEN_TTL_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -31,6 +35,8 @@ function refreshTokenTtlMs(): number {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   // Hash de referência para e-mail inexistente: mantém o custo do argon2
   // nos dois caminhos do login. Calculado uma vez, com as mesmas opções.
   private dummyHash?: Promise<string>;
@@ -52,18 +58,25 @@ export class AuthService {
         randomBytes(32).toString('hex'),
       );
       await this.passwordHasher.verify(await this.dummyHash, password);
+      logEvent(this.logger, 'auth.login.failed', { reason: 'unknown_account' });
       throw new UnauthorizedException('Credenciais inválidas');
     }
 
     if (!(await this.passwordHasher.verify(user.passwordHash, password))) {
+      logEvent(this.logger, 'auth.login.failed', {
+        reason: 'wrong_password',
+        userId: user.id,
+      });
       throw new UnauthorizedException('Credenciais inválidas');
     }
 
     const refreshToken = await this.createRefreshToken(this.prisma, user.id);
-    return {
-      accessToken: await this.signAccessToken(user),
-      refreshToken,
-    };
+    const accessToken = await this.signAccessToken(user);
+    logEvent(this.logger, 'auth.login.succeeded', {
+      userId: user.id,
+      role: user.role,
+    });
+    return { accessToken, refreshToken };
   }
 
   async refresh(token: string): Promise<TokenPair> {
@@ -78,16 +91,17 @@ export class AuthService {
           where: { tokenHash },
         });
         if (!current) {
-          return { ok: false };
+          return { ok: false, reason: 'unknown' };
         }
 
+        const { userId } = current;
         if (current.revokedAt) {
-          await this.revokeAllActive(tx, current.userId, now);
-          return { ok: false };
+          const revokedCount = await this.revokeAllActive(tx, userId, now);
+          return { ok: false, reason: 'reused', userId, revokedCount };
         }
 
         if (current.expiresAt <= now) {
-          return { ok: false };
+          return { ok: false, reason: 'expired', userId };
         }
 
         // Compare-and-set: sob concorrência, só uma transação revoga a linha;
@@ -97,12 +111,12 @@ export class AuthService {
           data: { revokedAt: now },
         });
         if (claim.count === 0) {
-          await this.revokeAllActive(tx, current.userId, now);
-          return { ok: false };
+          const revokedCount = await this.revokeAllActive(tx, userId, now);
+          return { ok: false, reason: 'reused', userId, revokedCount };
         }
 
         const user = await tx.user.findUniqueOrThrow({
-          where: { id: current.userId },
+          where: { id: userId },
           select: { id: true, email: true, role: true },
         });
         const refreshToken = await this.createRefreshToken(tx, user.id);
@@ -111,21 +125,45 @@ export class AuthService {
     );
 
     if (!result.ok) {
+      this.logRefreshFailure(result);
       throw new UnauthorizedException();
     }
 
-    return {
-      accessToken: await this.signAccessToken(result.user),
-      refreshToken: result.refreshToken,
-    };
+    const accessToken = await this.signAccessToken(result.user);
+    logEvent(this.logger, 'auth.refresh.succeeded', { userId: result.user.id });
+    return { accessToken, refreshToken: result.refreshToken };
   }
 
   // Só revoga token do próprio usuário; o resultado não é exposto.
   async logout(userId: string, token: string): Promise<void> {
-    await this.prisma.refreshToken.updateMany({
+    const { count } = await this.prisma.refreshToken.updateMany({
       where: { tokenHash: hashRefreshToken(token), userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+    if (count > 0) {
+      logEvent(this.logger, 'auth.logout', { userId });
+    }
+  }
+
+  // Também ocorre sem ataque: duas abas, ou token já revogado por logout ou
+  // troca de papel. revokedCount diz se ainda havia sessão ativa.
+  private logRefreshFailure(result: RotationResult & { ok: false }): void {
+    switch (result.reason) {
+      case 'reused':
+        return logEvent(this.logger, 'auth.refresh.reused', {
+          userId: result.userId,
+          revokedCount: result.revokedCount,
+        });
+      case 'expired':
+        return logEvent(this.logger, 'auth.refresh.rejected', {
+          reason: 'expired',
+          userId: result.userId,
+        });
+      case 'unknown':
+        return logEvent(this.logger, 'auth.refresh.rejected', {
+          reason: 'unknown',
+        });
+    }
   }
 
   private signAccessToken(user: TokenOwner): Promise<string> {
@@ -156,10 +194,11 @@ export class AuthService {
     tx: Prisma.TransactionClient,
     userId: string,
     now: Date,
-  ): Promise<void> {
-    await tx.refreshToken.updateMany({
+  ): Promise<number> {
+    const { count } = await tx.refreshToken.updateMany({
       where: { userId, revokedAt: null },
       data: { revokedAt: now },
     });
+    return count;
   }
 }

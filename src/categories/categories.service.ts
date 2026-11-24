@@ -1,9 +1,11 @@
 import {
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma, Role } from '../generated/prisma/client.js';
+import { logEvent } from '../logging/events.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateCategoryDto } from './dto/create-category.dto.js';
 import { UpdateCategoryDto } from './dto/update-category.dto.js';
@@ -22,6 +24,8 @@ export type ActiveCategoryView = Omit<CategoryView, 'active'>;
 
 @Injectable()
 export class CategoriesService {
+  private readonly logger = new Logger(CategoriesService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   // Filtro e projeção na consulta: inativas e o campo active não saem do
@@ -42,10 +46,15 @@ export class CategoriesService {
 
   async create(dto: CreateCategoryDto): Promise<CategoryView> {
     try {
-      return await this.prisma.category.create({
+      const category = await this.prisma.category.create({
         data: { name: dto.name },
         select: categorySelect,
       });
+      logEvent(this.logger, 'category.created', {
+        categoryId: category.id,
+        active: category.active,
+      });
+      return category;
     } catch (error) {
       throw translateError(error);
     }
@@ -53,11 +62,16 @@ export class CategoriesService {
 
   async update(id: string, dto: UpdateCategoryDto): Promise<CategoryView> {
     try {
-      return await this.prisma.category.update({
+      const category = await this.prisma.category.update({
         where: { id },
         data: dto,
         select: categorySelect,
       });
+      logEvent(this.logger, 'category.updated', {
+        categoryId: category.id,
+        active: category.active,
+      });
+      return category;
     } catch (error) {
       throw translateError(error);
     }
