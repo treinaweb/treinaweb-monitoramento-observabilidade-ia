@@ -2,12 +2,14 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/authenticated-user.js';
 import { Paginated } from '../common/dto/paginated.js';
 import { Prisma, Role, TicketStatus } from '../generated/prisma/client.js';
+import { EventFields, logEvent } from '../logging/events.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AssignTicketDto } from './dto/assign-ticket.dto.js';
 import { CreateTicketDto } from './dto/create-ticket.dto.js';
@@ -25,6 +27,8 @@ const ASSIGNABLE_STATUSES: TicketStatus[] = [
 
 @Injectable()
 export class TicketsService {
+  private readonly logger = new Logger(TicketsService.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   async create(
@@ -42,10 +46,16 @@ export class TicketsService {
       );
     }
 
-    return this.prisma.ticket.create({
+    const ticket = await this.prisma.ticket.create({
       data: { ...dto, customerId: user.id },
       select: ticketSelect,
     });
+    logEvent(this.logger, 'ticket.created', {
+      ticketId: ticket.id,
+      categoryId: category.id,
+      priority: ticket.priority,
+    });
+    return ticket;
   }
 
   async findAll(
@@ -111,10 +121,13 @@ export class TicketsService {
           'O ticket já está atribuído a você',
         );
       }
-      return this.writeIfUnchanged(
+      const updated = await this.writeIfUnchanged(
+        'assign',
         { id, status: TicketStatus.OPEN, assigneeId: null },
         { assigneeId: user.id, status: TicketStatus.IN_PROGRESS },
       );
+      this.logAssigned(ticket, user.id);
+      return updated;
     }
 
     if (!ASSIGNABLE_STATUSES.includes(ticket.status)) {
@@ -132,7 +145,8 @@ export class TicketsService {
       );
     }
 
-    return this.writeIfUnchanged(
+    const updated = await this.writeIfUnchanged(
+      'assign',
       { id, status: ticket.status, assigneeId: ticket.assignee?.id ?? null },
       {
         assigneeId: assignee.id,
@@ -142,6 +156,8 @@ export class TicketsService {
             : ticket.status,
       },
     );
+    this.logAssigned(ticket, assignee.id);
+    return updated;
   }
 
   async changeStatus(
@@ -166,21 +182,52 @@ export class TicketsService {
 
     // assigneeId na condição: um atendente substituído entre a leitura e a
     // escrita não altera o status com a permissão antiga.
-    return this.writeIfUnchanged(
+    const updated = await this.writeIfUnchanged(
+      'status',
       { id, status: ticket.status, assigneeId: ticket.assignee?.id ?? null },
       dto.status === TicketStatus.CLOSED
         ? { status: dto.status, closedAt: new Date() }
         : { status: dto.status },
     );
+    logEvent(this.logger, 'ticket.status_changed', {
+      ticketId: id,
+      from: ticket.status,
+      to: dto.status,
+      trigger: 'manual',
+    });
+    return updated;
+  }
+
+  // Atribuir um ticket OPEN também o leva a IN_PROGRESS: os dois fatos são
+  // registrados, para as transições contadas pelos logs ficarem completas.
+  private logAssigned(before: TicketView, assigneeId: string): void {
+    logEvent(this.logger, 'ticket.assigned', {
+      ticketId: before.id,
+      from: before.assignee?.id ?? null,
+      to: assigneeId,
+    });
+    if (before.status === TicketStatus.OPEN) {
+      logEvent(this.logger, 'ticket.status_changed', {
+        ticketId: before.id,
+        from: TicketStatus.OPEN,
+        to: TicketStatus.IN_PROGRESS,
+        trigger: 'assignment',
+      });
+    }
   }
 
   // Compare-and-set: grava só se o ticket ainda está no estado lido.
   private async writeIfUnchanged(
+    operation: EventFields['ticket.write_conflict']['operation'],
     where: Prisma.TicketWhereInput & { id: string },
     data: Prisma.TicketUncheckedUpdateManyInput,
   ): Promise<TicketView> {
     const { count } = await this.prisma.ticket.updateMany({ where, data });
     if (count === 0) {
+      logEvent(this.logger, 'ticket.write_conflict', {
+        ticketId: where.id,
+        operation,
+      });
       throw new ConflictException('O ticket foi alterado por outra requisição');
     }
     return this.prisma.ticket.findUniqueOrThrow({

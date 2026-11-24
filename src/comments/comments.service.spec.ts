@@ -84,6 +84,8 @@ describe('CommentsService', () => {
 
   const notFound = new NotFoundException('Ticket não encontrado');
 
+  afterEach(() => jest.restoreAllMocks());
+
   beforeEach(async () => {
     jest.resetAllMocks();
     prisma.$transaction.mockImplementation((arg: unknown) =>

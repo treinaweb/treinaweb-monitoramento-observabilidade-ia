@@ -86,6 +86,8 @@ describe('TicketsService', () => {
     select: ticketSelect,
   });
 
+  afterEach(() => jest.restoreAllMocks());
+
   beforeEach(async () => {
     jest.resetAllMocks();
 

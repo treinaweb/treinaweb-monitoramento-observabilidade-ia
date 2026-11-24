@@ -2,12 +2,14 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/authenticated-user.js';
 import { Paginated } from '../common/dto/paginated.js';
 import { PaginationQueryDto } from '../common/dto/pagination-query.dto.js';
 import { Prisma, Role, TicketStatus } from '../generated/prisma/client.js';
+import { logEvent } from '../logging/events.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { TicketsService } from '../tickets/tickets.service.js';
 import { commentPolicy } from './comment-policy.js';
@@ -16,6 +18,8 @@ import { CreateCommentDto } from './dto/create-comment.dto.js';
 
 @Injectable()
 export class CommentsService {
+  private readonly logger = new Logger(CommentsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly ticketsService: TicketsService,
@@ -61,8 +65,8 @@ export class CommentsService {
 
     // Comentário e retomada juntos: a exceção dentro do callback desfaz o
     // comentário se o status mudou depois da leitura.
-    return this.prisma.$transaction(async (tx) => {
-      const comment = await tx.comment.create({
+    const comment = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.comment.create({
         data: { ticketId, authorId: user.id, body: dto.body, isInternal },
         select: commentSelect,
       });
@@ -72,13 +76,33 @@ export class CommentsService {
           data: { status: TicketStatus.IN_PROGRESS },
         });
         if (count === 0) {
+          logEvent(this.logger, 'ticket.write_conflict', {
+            ticketId,
+            operation: 'comment',
+          });
           throw new ConflictException(
             'O ticket foi alterado por outra requisição',
           );
         }
       }
-      return comment;
+      return created;
     });
+
+    // Só depois do commit: uma transação desfeita não gera evento de sucesso.
+    logEvent(this.logger, 'comment.created', {
+      ticketId,
+      commentId: comment.id,
+      isInternal,
+    });
+    if (resume) {
+      logEvent(this.logger, 'ticket.status_changed', {
+        ticketId,
+        from: TicketStatus.WAITING_CUSTOMER,
+        to: TicketStatus.IN_PROGRESS,
+        trigger: 'customer_comment',
+      });
+    }
+    return comment;
   }
 
   async list(
