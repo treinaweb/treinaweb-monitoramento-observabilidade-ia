@@ -6,8 +6,10 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { Snapshot } from '../../test/support/metrics.js';
 import type { AuthenticatedUser } from '../auth/authenticated-user.js';
 import { Role, TicketStatus } from '../generated/prisma/client.js';
+import { registry } from '../metrics/registry.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { TicketsService } from '../tickets/tickets.service.js';
 import { commentSelect } from './comment-select.js';
@@ -304,6 +306,7 @@ describe('CommentsService', () => {
       );
       tx.comment.create.mockResolvedValue(comment('Segue o comprovante'));
       tx.ticket.updateMany.mockResolvedValue({ count: 0 });
+      const before = new Snapshot(await registry.metrics());
 
       await service
         .create(ticketId, { body: 'Segue o comprovante' }, customerA)
@@ -316,6 +319,13 @@ describe('CommentsService', () => {
         operation: 'comment',
       });
       expect(log).not.toHaveBeenCalled();
+      const after = new Snapshot(await registry.metrics());
+      expect(after.since(before, 'treinadesk_comments_created_total')).toBe(0);
+      expect(
+        after.since(before, 'treinadesk_ticket_write_conflicts_total', {
+          operation: 'comment',
+        }),
+      ).toBe(1);
     });
 
     it('falha no commit: nenhum evento', async () => {

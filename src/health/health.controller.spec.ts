@@ -4,6 +4,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { registry } from '../metrics/registry.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { HealthController } from './health.controller.js';
 
@@ -163,6 +164,24 @@ describe('HealthController', () => {
       fail('P1001');
       await probe();
       expect(error).toHaveBeenCalledTimes(2);
+    });
+
+    // Spec application-metrics, "Disponibilidade do banco".
+    it('Queda e volta do banco: treinadesk_database_up vai a 0 e volta a 1', async () => {
+      const up = async () =>
+        (await registry.getSingleMetricAsString('treinadesk_database_up'))
+          .split('\n')
+          .at(-1);
+
+      succeed();
+      await probe();
+      fail('P1001');
+      await probe();
+      expect(await up()).toBe('treinadesk_database_up 0');
+
+      succeed();
+      await probe();
+      expect(await up()).toBe('treinadesk_database_up 1');
     });
   });
 });

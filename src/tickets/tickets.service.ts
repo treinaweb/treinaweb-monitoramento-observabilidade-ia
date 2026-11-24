@@ -10,6 +10,10 @@ import type { AuthenticatedUser } from '../auth/authenticated-user.js';
 import { Paginated } from '../common/dto/paginated.js';
 import { Prisma, Role, TicketStatus } from '../generated/prisma/client.js';
 import { EventFields, logEvent } from '../logging/events.js';
+import {
+  observeClose,
+  observeFirstAssignment,
+} from '../metrics/domain-metrics.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AssignTicketDto } from './dto/assign-ticket.dto.js';
 import { CreateTicketDto } from './dto/create-ticket.dto.js';
@@ -126,7 +130,7 @@ export class TicketsService {
         { id, status: TicketStatus.OPEN, assigneeId: null },
         { assigneeId: user.id, status: TicketStatus.IN_PROGRESS },
       );
-      this.logAssigned(ticket, user.id);
+      this.recordAssigned(ticket, user.id);
       return updated;
     }
 
@@ -156,7 +160,7 @@ export class TicketsService {
             : ticket.status,
       },
     );
-    this.logAssigned(ticket, assignee.id);
+    this.recordAssigned(ticket, assignee.id);
     return updated;
   }
 
@@ -195,12 +199,15 @@ export class TicketsService {
       to: dto.status,
       trigger: 'manual',
     });
+    if (dto.status === TicketStatus.CLOSED) {
+      observeClose(ticket);
+    }
     return updated;
   }
 
   // Atribuir um ticket OPEN também o leva a IN_PROGRESS: os dois fatos são
   // registrados, para as transições contadas pelos logs ficarem completas.
-  private logAssigned(before: TicketView, assigneeId: string): void {
+  private recordAssigned(before: TicketView, assigneeId: string): void {
     logEvent(this.logger, 'ticket.assigned', {
       ticketId: before.id,
       from: before.assignee?.id ?? null,
@@ -213,6 +220,7 @@ export class TicketsService {
         to: TicketStatus.IN_PROGRESS,
         trigger: 'assignment',
       });
+      observeFirstAssignment(before);
     }
   }
 

@@ -1,4 +1,5 @@
 import type { Logger } from '@nestjs/common';
+import { countEvent } from '../metrics/domain-metrics.js';
 
 type EventLevel = 'info' | 'warn' | 'error';
 
@@ -102,7 +103,8 @@ const EVENT_FIELDS: {
 
 const LOGGER_METHOD = { info: 'log', warn: 'warn', error: 'error' } as const;
 
-// Única forma de registrar um fato de negócio ou de segurança. Chame só depois
+// Única forma de registrar um fato de negócio ou de segurança: alimenta o log
+// e o contador do evento (que não depende do LOG_LEVEL). Chame só depois
 // que a escrita foi efetivada (fora do callback da transação). O TypeScript
 // aceita campos a mais em objetos que não são literais, então a lista também
 // é aplicada em execução.
@@ -111,6 +113,7 @@ export function logEvent<E extends EventName>(
   event: E,
   fields: EventFields[E],
 ): void {
+  countEvent(event, fields);
   const allowed = Object.fromEntries(
     Object.entries(fields).filter(([key]) => key in EVENT_FIELDS[event]),
   );

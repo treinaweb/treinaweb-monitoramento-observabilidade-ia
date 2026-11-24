@@ -12,7 +12,7 @@ export interface TransitionInput {
 
 // Única fonte das transições permitidas pela rota de status. OPEN → IN_PROGRESS
 // não está aqui: só acontece pela atribuição.
-const TRANSITIONS: ReadonlyArray<{
+export const TRANSITIONS: ReadonlyArray<{
   from: TicketStatus;
   to: TicketStatus;
   actors: readonly TransitionActor[];
