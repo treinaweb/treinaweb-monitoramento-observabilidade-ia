@@ -1,0 +1,36 @@
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+  evaluation_interval: 5s
+
+rule_files:
+  - rules/*.yml
+
+scrape_configs:
+  # Cada réplica é um alvo, na porta de métricas dela.
+  - job_name: api
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 5s
+        # Só containers em execução com este label (serviço api do Compose).
+        filters:
+          - name: label
+            values: ["prometheus.scrape=true"]
+    relabel_configs:
+      # Endereço: IP do container + a porta declarada no label.
+      - source_labels: [__meta_docker_network_ip, __meta_docker_container_label_prometheus_port]
+        separator: ":"
+        target_label: __address__
+      # instance = hostname do container (12 primeiros caracteres do id), o
+      # mesmo valor do campo instance dos logs e de GET /health/live.
+      - source_labels: [__meta_docker_container_id]
+        regex: (.{12}).*
+        target_label: instance
+
+  - job_name: traefik
+    static_configs:
+      - targets: ["traefik:8080"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

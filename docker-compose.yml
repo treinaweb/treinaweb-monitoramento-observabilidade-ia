@@ -63,6 +63,8 @@ services:
       JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
       REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-7}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Só na rede interna: o Traefik encaminha apenas a 3000.
+      METRICS_PORT: "9464"
     # Sem "ports": as réplicas só são acessíveis pelo Traefik.
     deploy:
       replicas: ${API_REPLICAS:-3}
@@ -97,6 +99,9 @@ services:
       - traefik.http.services.api.loadbalancer.healthcheck.path=/health/ready
       - traefik.http.services.api.loadbalancer.healthcheck.interval=5s
       - traefik.http.services.api.loadbalancer.healthcheck.timeout=3s
+      # Descoberta pelo Prometheus (observability/prometheus/prometheus.yml).
+      - prometheus.scrape=true
+      - prometheus.port=9464
 
   traefik:
     image: traefik:v3.6
@@ -109,6 +114,10 @@ services:
       - --api.dashboard=true
       - --api.insecure=true
       - --ping=true
+      # GET /metrics na entrada do dashboard. Mesmos limites da API, para os
+      # dois histogramas serem comparáveis.
+      - --metrics.prometheus=true
+      - --metrics.prometheus.buckets=0.005,0.01,0.025,0.05,0.1,0.25,0.5,1,2.5,5,10,20,30
     ports:
       - "8080:80"
       - "8081:8080"
@@ -121,6 +130,32 @@ services:
       retries: 5
     depends_on:
       - api
+
+  # Coleta as métricas de cada réplica (sem passar pelo balanceador) e do
+  # Traefik, e avalia as regras e os alertas. Nada depende dele.
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    # ATENÇÃO, só para ambiente local: descobrir as réplicas exige ler o socket
+    # do Docker, e quem o lê controla o host (o :ro não limita a API do Docker).
+    # O usuário padrão da imagem (nobody) não tem acesso a ele.
+    user: root
+    # Sem autenticação: só na própria máquina.
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/prometheus/rules:/etc/prometheus/rules:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - prometheusdata:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   # Sob demanda: docker compose --profile seed run --rm seed
   # NODE_ENV=development para o prisma/seed.ts carregar também os dados de teste.
@@ -166,3 +201,4 @@ services:
 
 volumes:
   pgdata:
+  prometheusdata:

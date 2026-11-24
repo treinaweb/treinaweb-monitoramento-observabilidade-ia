@@ -21,6 +21,7 @@ prompts-specs
 docs
 test
 scripts
+observability
 *.md
 Dockerfile
 docker-compose*.yml
