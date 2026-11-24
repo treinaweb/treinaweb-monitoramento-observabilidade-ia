@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
+import { isProbe, routeTemplate } from '../common/http/route-template.js';
 import type { RootLogger } from './create-logger.js';
 import type { LogLevel } from './log-level.js';
 import {
@@ -12,8 +13,6 @@ import {
 const REQUEST_ID_HEADER = 'X-Request-Id';
 const VALID_REQUEST_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const USER_AGENT_MAX_LENGTH = 200;
-const UNMATCHED_ROUTE = 'unmatched';
-const PROBE_ROUTES = new Set(['/health/live', '/health/ready']);
 
 type LoggedRequest = Request & ContextRequest;
 
@@ -55,16 +54,9 @@ function resolveRequestId(received: string | undefined): string {
   return received && VALID_REQUEST_ID.test(received) ? received : randomUUID();
 }
 
-// Template declarado na rota (/tickets/:id). A URL nunca é registrada: tem
-// ids, cardinalidade alta e query string.
-function routeTemplate(req: Request): string {
-  const path: unknown = (req.route as { path?: unknown } | undefined)?.path;
-  return typeof path === 'string' ? path : UNMATCHED_ROUTE;
-}
-
 function requestLevel(status: number, route: string): LogLevel {
   if (status >= 500) return 'error';
   if (status >= 400) return 'warn';
-  if (status >= 200 && status < 300 && PROBE_ROUTES.has(route)) return 'debug';
+  if (status >= 200 && status < 300 && isProbe(route)) return 'debug';
   return 'info';
 }
