@@ -238,6 +238,8 @@ Nos `400` de validação, `message` é uma **lista** (um item por problema, ex.:
 
 O `404` em vez de `403` para registros é proposital: a API não revela que um ticket de outra pessoa existe.
 
+Toda resposta traz o header `X-Request-Id`, que identifica a requisição nos logs da API. Guarde esse valor ao registrar um erro no frontend e informe-o ao relatar um problema. Para usar o seu próprio identificador, envie o header com 1 a 64 caracteres entre letras, dígitos, `.`, `_` e `-`; fora desse formato, a API ignora o valor e gera um UUID.
+
 ## 8. Papéis e permissões
 
 | Rota | CUSTOMER | SUPPORT | ADMIN |

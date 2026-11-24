@@ -61,6 +61,51 @@ docker compose down -v                        # para tudo e apaga o banco
 - **Limites**: cada réplica tem `0.5` CPU e `512M` de memória (`deploy.resources` no `docker-compose.yml`), para a diferença ao escalar ficar visível. Cada réplica abre até 10 conexões no Postgres (`max_connections=100`), então dezenas de réplicas esgotam o banco.
 - **Smoke test**: `scripts/smoke-producao-local.sh` verifica a imagem e o ambiente (rode depois de `docker compose down -v && docker compose up -d --wait`).
 
+## Logs
+
+A API escreve **uma linha JSON por registro no stdout**, em todos os ambientes, com `time` (UTC), `level`, `instance` (o mesmo valor de `GET /health/live`) e `msg`. O nível mínimo vem de `LOG_LEVEL` (`fatal`, `error`, `warn`, `info`, `debug` ou `trace`; padrão `info`).
+
+```bash
+npm run start:dev | npx pino-pretty                            # leitura no terminal
+docker compose logs --no-log-prefix api | npx pino-pretty      # idem, todas as réplicas
+```
+
+- **Requisições**: uma linha por requisição (`context: "HTTP"`) com `method`, `route` (o template, nunca a URL; `unmatched` sem rota), `status`, `durationMs`, `userAgent` e, se autenticada, `userId` e `role`. `5xx` sai em `error`, `4xx` em `warn` e o restante em `info`; cancelada pelo cliente sai em `warn` com `aborted: true`. As sondas `/health/*` com sucesso só aparecem em `debug`.
+- **Correlação**: toda resposta traz `X-Request-Id`, e todas as linhas da requisição têm o mesmo valor em `requestId`. Envie o header para usar o seu identificador.
+- **Privacidade**: senha, tokens, e-mail, nome, IP, corpo, query string e textos de tickets e comentários nunca são registrados.
+
+| Evento (`event`)                                   | Nível            | Campos                                                    |
+| -------------------------------------------------- | ---------------- | --------------------------------------------------------- |
+| `auth.login.succeeded` / `auth.login.failed`       | `info` / `warn`  | `userId`, `role` / `reason`, `userId` (se a conta existe) |
+| `auth.refresh.succeeded` / `auth.refresh.rejected` | `info` / `warn`  | `userId` / `reason`, `userId` (se expirado)               |
+| `auth.refresh.reused`                              | `error`          | `userId`, `revokedCount`                                  |
+| `auth.logout`                                      | `info`           | `userId`                                                  |
+| `user.created` / `user.role_changed`               | `info` / `warn`  | `targetUserId`, `targetRole` (e `revokedCount` na troca)  |
+| `category.created` / `category.updated`            | `info`           | `categoryId`, `active`                                    |
+| `ticket.created`                                   | `info`           | `ticketId`, `categoryId`, `priority`                      |
+| `ticket.assigned`                                  | `info`           | `ticketId`, `from`, `to`                                  |
+| `ticket.status_changed`                            | `info`           | `ticketId`, `from`, `to`, `trigger`                       |
+| `ticket.write_conflict`                            | `warn`           | `ticketId`, `operation`                                   |
+| `comment.created`                                  | `info`           | `ticketId`, `commentId`, `isInternal`                     |
+| `health.database.down` / `health.database.up`      | `error` / `info` | `code` / —                                                |
+
+`auth.refresh.reused` nem sempre é ataque: duas abas renovando ao mesmo tempo, ou um token já revogado por logout, também o geram. `revokedCount` diz quantas sessões ainda estavam ativas.
+
+Consultas com o [jq](https://jqlang.org/). O `docker compose logs` junta stdout e stderr, e o Node escreve os próprios avisos, em texto, no stderr; por isso `-R` com `fromjson?`, que ignora o que não é JSON:
+
+```bash
+# erros 5xx
+docker compose logs --no-log-prefix api | jq -Rc 'fromjson? | select(.context == "HTTP" and .status >= 500)'
+# todas as linhas de uma requisição
+docker compose logs --no-log-prefix api | jq -Rc 'fromjson? | select(.requestId == "COLE_O_ID")'
+# reutilização de refresh token
+docker compose logs --no-log-prefix api | jq -Rc 'fromjson? | select(.event == "auth.refresh.reused")'
+# contagem por evento
+docker compose logs --no-log-prefix api | jq -nR '[inputs | fromjson? | select(.event)] | group_by(.event) | map({(.[0].event): length}) | add'
+```
+
+Verificação no ambiente de produção local: `docker compose up -d --wait --build && scripts/verify-logs.sh` (não apaga dados; para uma réplica e a sobe de novo).
+
 ## Simulador de carga
 
 Gera uso realista da API para alimentar métricas, logs e dashboards: **clientes** se cadastram, abrem tickets, respondem e fecham; uma **equipe de atendentes** disputa a fila, comenta (inclusive notas internas) e muda status; o **administrador** consulta usuários e tickets. Escrito para o [k6](https://grafana.com/docs/k6/) (`load/simulador.js`) e executado pela imagem `grafana/k6`, sem instalar nada.
