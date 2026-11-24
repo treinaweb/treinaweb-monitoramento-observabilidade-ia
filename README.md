@@ -43,6 +43,7 @@ docker compose --profile seed run --rm seed   # opcional: ADMIN + usuários e da
 | --------------------- | ------------------------------------------------------ |
 | http://localhost:8080 | API pelo balanceador (ex.: http://localhost:8080/docs) |
 | http://localhost:8081 | Dashboard do Traefik (sem autenticação; só local)      |
+| http://localhost:9090 | Prometheus (sem autenticação; só nesta máquina)        |
 | `localhost:5433`      | Postgres do ambiente (`treinadesk`/`treinadesk`)       |
 
 As réplicas não publicam porta; o acesso é sempre pelo balanceador. Para ver o rodízio, chame várias vezes `curl localhost:8080/health/live`: o campo `instance` muda a cada resposta.
@@ -105,6 +106,87 @@ docker compose logs --no-log-prefix api | jq -nR '[inputs | fromjson? | select(.
 ```
 
 Verificação no ambiente de produção local: `docker compose up -d --wait --build && scripts/verify-logs.sh` (não apaga dados; para uma réplica e a sobe de novo).
+
+## Métricas
+
+Cada instância expõe as próprias métricas, no formato do [Prometheus](https://prometheus.io/), em `GET /metrics` numa **porta separada da API**, definida em `METRICS_PORT`. Sem a variável, nada é exposto; um valor inválido impede a API de subir.
+
+```bash
+METRICS_PORT=9464 npm run start:dev     # fora do Docker
+curl -s localhost:9464/metrics
+```
+
+No ambiente de produção local as réplicas usam a `9464` só na rede interna: o Traefik não a encaminha e ela não é publicada no host. O Prometheus lê cada réplica a cada 5 s, descobre as novas ao escalar e guarda 7 dias no volume `prometheusdata`. A label `instance` é a mesma dos logs.
+
+| Métrica                                                                | Labels                      | O que é                                            |
+| ---------------------------------------------------------------------- | --------------------------- | -------------------------------------------------- |
+| `http_request_duration_seconds`                                        | `method`, `route`, `status` | Histograma das requisições, sem as sondas de saúde |
+| `http_requests_in_flight`                                              | —                           | Requisições em andamento (inclui as sondas)        |
+| `treinadesk_db_pool_connections`                                       | `state` (`active`, `idle`)  | Conexões do pool                                   |
+| `treinadesk_db_pool_waiting_requests` / `_max_connections`             | —                           | Operações à espera de conexão / limite do pool     |
+| `treinadesk_database_up`                                               | —                           | Última verificação de prontidão (1 ou 0)           |
+| `treinadesk_login_attempts_total`                                      | `result`                    | `succeeded`, `unknown_account`, `wrong_password`   |
+| `treinadesk_refresh_attempts_total`                                    | `result`                    | `succeeded`, `unknown`, `expired`, `reused`        |
+| `treinadesk_logouts_total`                                             | —                           | Logouts que revogaram uma sessão                   |
+| `treinadesk_users_created_total` / `_user_role_changes_total`          | `role`                      | Usuários criados / trocas de papel                 |
+| `treinadesk_category_writes_total`                                     | `operation`                 | Categorias criadas e alteradas                     |
+| `treinadesk_tickets_created_total`                                     | `priority`                  | Tickets abertos                                    |
+| `treinadesk_ticket_assignments_total`                                  | `kind`                      | `first` ou `reassignment`                          |
+| `treinadesk_ticket_transitions_total`                                  | `from`, `to`, `trigger`     | Mudanças de status                                 |
+| `treinadesk_ticket_write_conflicts_total`                              | `operation`                 | Disputas pelo mesmo ticket (`409`)                 |
+| `treinadesk_comments_created_total`                                    | `visibility`                | `public` ou `internal`                             |
+| `treinadesk_ticket_first_assignment_seconds` / `_ticket_close_seconds` | `priority`                  | Tempo até a primeira atribuição / até o fechamento |
+| `process_*`, `nodejs_*`                                                | —                           | CPU, memória, event loop e coleta de lixo          |
+
+`status="aborted"` é a requisição cancelada pelo cliente. Nenhuma label tem id, e-mail ou texto livre: cada combinação de labels é uma série, e valores sem limite derrubariam o Prometheus (além de vazar dados).
+
+Consultas para a aba _Query_ do Prometheus. Cada réplica conta só o que ela atendeu, então **some** (`sum`) para ver a API; contadores zeram quando a réplica reinicia, e `rate`/`increase` já tratam isso:
+
+```promql
+# requisições por segundo, por rota
+sum by (method, route) (rate(http_request_duration_seconds_count[1m]))
+# p95 por rota (regra de gravação)
+job_route:http_request_duration_seconds:p95_rate2m
+# proporção de respostas 5xx (regra de gravação)
+job:http_requests_5xx:ratio_rate2m
+# distribuição do tráfego entre as réplicas
+sum by (instance) (rate(http_request_duration_seconds_count[1m]))
+# uso do pool do banco por réplica (0 a 1)
+sum by (instance) (treinadesk_db_pool_connections{state="active"}) / sum by (instance) (treinadesk_db_pool_max_connections)
+# tickets abertos por minuto, por prioridade
+sum by (priority) (rate(treinadesk_tickets_created_total[5m])) * 60
+# tempo mediano até a primeira atribuição
+histogram_quantile(0.5, sum by (le) (rate(treinadesk_ticket_first_assignment_seconds_bucket[5m])))
+# visto pelo balanceador: instâncias aptas a receber tráfego
+traefik_service_server_up{service="api@docker"}
+```
+
+| Alerta                  | Severidade | Dispara quando                                                        |
+| ----------------------- | ---------- | --------------------------------------------------------------------- |
+| `ApiHighErrorRate`      | `critical` | mais de 1% de `5xx` por 2 min                                         |
+| `ApiHighLatency`        | `warning`  | p95 acima de 500 ms por 2 min, sem login e cadastros                  |
+| `ApiSlowAuthentication` | `warning`  | p95 de login e cadastros (argon2) acima de 3 s por 2 min              |
+| `DatabasePoolExhausted` | `critical` | operações esperando conexão por 1 min                                 |
+| `ApiReplicaMissing`     | `critical` | menos réplicas que o máximo dos últimos 15 min, por 30 s              |
+| `ApiAbsent`             | `critical` | nenhuma réplica por 1 min                                             |
+| `TargetDown`            | `critical` | alvo sem responder à coleta por 1 min                                 |
+| `ApiInstanceNotReady`   | `critical` | réplica fora do rodízio do balanceador por 30 s                       |
+| `RefreshTokenReused`    | `critical` | qualquer reutilização de refresh token em 5 min                       |
+| `HighLoginFailureRate`  | `warning`  | mais de 30% dos logins recusados em 5 min, com ao menos 20 tentativas |
+
+- Os alertas aparecem em http://localhost:9090/alerts; **nada é enviado** (não há Alertmanager).
+- **Réplica morta some** da descoberta em vez de ficar com `up == 0`; por isso `ApiReplicaMissing` conta réplicas. **Reduzir de propósito** (`--scale`) também o dispara, por até 15 minutos.
+- **Réplica viva sem banco** tem `up == 1`, mas sai do rodízio: no Traefik, a série dela vai a `0` e some em ~15 s. O `ApiInstanceNotReady` compara as duas contagens; `treinadesk_database_up` mostra qual é.
+- **Com o simulador** (3 réplicas, medido na criação das regras): `steady` e `spike` não disparam erro, latência, pool nem réplica. O `ramp` dispara `ApiSlowAuthentication`; erros (até 1,9%), latência (p95 até 2,3 s) e pool (até 105 operações à espera) passam dos limites por menos tempo que o exigido e ficam *pending*. `HighLoginFailureRate` dispara nos três: o simulador reutiliza sessões, então há poucos logins legítimos perto das senhas erradas que ele injeta.
+- **Regras** em `observability/prometheus/rules/`, com testes:
+
+```bash
+docker run --rm -v "$PWD/observability/prometheus:/p:ro" --entrypoint promtool \
+  prom/prometheus:v3.16.0 test rules /p/tests/recording.test.yml /p/tests/alerts.test.yml
+```
+
+- **Só para uso local**: para descobrir as réplicas, o Prometheus roda como root e lê o `docker.sock`, o que equivale a controlar a máquina. Não leve essa configuração para produção. Mantenha um ambiente por vez: a descoberta enxerga os containers de todos os projetos Compose da máquina.
+- **Verificação**: `docker compose up -d --wait --build && scripts/verify-metrics.sh` (não apaga volumes; escala, para e religa serviços).
 
 ## Simulador de carga
 
