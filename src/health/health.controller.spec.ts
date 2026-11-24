@@ -1,4 +1,8 @@
-import { HttpStatus, ServiceUnavailableException } from '@nestjs/common';
+import {
+  HttpStatus,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { HealthController } from './health.controller.js';
@@ -22,6 +26,7 @@ describe('HealthController', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+    jest.restoreAllMocks();
   });
 
   describe('live', () => {
@@ -81,6 +86,83 @@ describe('HealthController', () => {
       expect((error as ServiceUnavailableException).getResponse()).toEqual(
         DOWN,
       );
+    });
+  });
+
+  // Spec structured-logging, "Eventos de disponibilidade do banco".
+  describe('eventos', () => {
+    const SECRET = 'postgresql://postgres:segredo@db:5432/treinadesk';
+    let log: jest.SpyInstance;
+    let error: jest.SpyInstance;
+
+    beforeEach(() => {
+      log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      error = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    });
+
+    const probe = () => controller.ready().catch(() => undefined);
+    const fail = (code?: unknown) =>
+      prisma.$queryRaw.mockRejectedValue(
+        Object.assign(new Error(`falhou ${SECRET}`), { code }),
+      );
+    const succeed = () => prisma.$queryRaw.mockResolvedValue([]);
+
+    it('banco disponível desde o início: nenhum evento', async () => {
+      succeed();
+      await probe();
+      await probe();
+
+      expect(log).not.toHaveBeenCalled();
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it('Queda do banco: 3 verificações, um evento com code e sem a conexão', async () => {
+      fail('P1001');
+      await probe();
+      await probe();
+      await probe();
+
+      expect(error.mock.calls).toEqual([
+        [
+          'health.database.down',
+          { event: 'health.database.down', code: 'P1001' },
+        ],
+      ]);
+      expect(JSON.stringify(error.mock.calls)).not.toContain('segredo');
+    });
+
+    it.each([undefined, 42])('code %j vira UNKNOWN', async (code) => {
+      fail(code);
+      await probe();
+
+      expect(error.mock.calls[0][1]).toMatchObject({ code: 'UNKNOWN' });
+    });
+
+    it('estouro do tempo: TIMEOUT', async () => {
+      jest.useFakeTimers();
+      prisma.$queryRaw.mockReturnValue(new Promise(() => undefined));
+
+      const result = probe();
+      await jest.advanceTimersByTimeAsync(2000);
+      await result;
+
+      expect(error.mock.calls[0][1]).toMatchObject({ code: 'TIMEOUT' });
+    });
+
+    it('Volta do banco: um evento up, e uma nova queda gera outro down', async () => {
+      fail('P1001');
+      await probe();
+      succeed();
+      await probe();
+      await probe();
+
+      expect(log.mock.calls).toEqual([
+        ['health.database.up', { event: 'health.database.up' }],
+      ]);
+
+      fail('P1001');
+      await probe();
+      expect(error).toHaveBeenCalledTimes(2);
     });
   });
 });
