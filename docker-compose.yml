@@ -10,8 +10,8 @@
 # lê variáveis de ambiente.
 #
 # Variáveis lidas do .env da raiz (interpolação do Compose): JWT_ACCESS_SECRET
-# (obrigatória), JWT_ACCESS_EXPIRES_IN, REFRESH_TOKEN_TTL_DAYS, ADMIN_EMAIL,
-# ADMIN_PASSWORD e API_REPLICAS. O DATABASE_URL do .env NÃO é usado aqui: os
+# (obrigatória), JWT_ACCESS_EXPIRES_IN, REFRESH_TOKEN_TTL_DAYS, LOG_LEVEL,
+# ADMIN_EMAIL, ADMIN_PASSWORD e API_REPLICAS. O DATABASE_URL do .env NÃO é usado aqui: os
 # containers falam com o serviço postgres pela rede do Compose.
 name: treinadesk
 
@@ -62,6 +62,7 @@ services:
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?defina JWT_ACCESS_SECRET no .env}
       JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
       REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-7}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
     # Sem "ports": as réplicas só são acessíveis pelo Traefik.
     deploy:
       replicas: ${API_REPLICAS:-3}
