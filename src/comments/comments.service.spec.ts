@@ -1,6 +1,7 @@
 import {
   ConflictException,
   ForbiddenException,
+  Logger,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
@@ -291,6 +292,49 @@ describe('CommentsService', () => {
         customerA,
       );
       expect(tx.ticket.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('Escrita desfeita: só ticket.write_conflict, nenhum evento de sucesso', async () => {
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      tickets.findVisibleOrFail.mockResolvedValue(
+        ticket(TicketStatus.WAITING_CUSTOMER, s1),
+      );
+      tx.comment.create.mockResolvedValue(comment('Segue o comprovante'));
+      tx.ticket.updateMany.mockResolvedValue({ count: 0 });
+
+      await service
+        .create(ticketId, { body: 'Segue o comprovante' }, customerA)
+        .catch(() => undefined);
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith('ticket.write_conflict', {
+        event: 'ticket.write_conflict',
+        ticketId,
+        operation: 'comment',
+      });
+      expect(log).not.toHaveBeenCalled();
+    });
+
+    it('falha no commit: nenhum evento', async () => {
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      tickets.findVisibleOrFail.mockResolvedValue(
+        ticket(TicketStatus.WAITING_CUSTOMER, s1),
+      );
+      tx.comment.create.mockResolvedValue(comment('Segue o comprovante'));
+      tx.ticket.updateMany.mockResolvedValue({ count: 1 });
+      prisma.$transaction.mockImplementation(
+        async (fn: (client: typeof tx) => Promise<unknown>) => {
+          await fn(tx);
+          throw new Error('commit falhou');
+        },
+      );
+
+      await service
+        .create(ticketId, { body: 'Segue o comprovante' }, customerA)
+        .catch(() => undefined);
+
+      expect(log).not.toHaveBeenCalled();
     });
 
     it('status alterado antes da gravação → 409 (transação rejeitada)', async () => {

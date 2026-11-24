@@ -136,7 +136,7 @@ describe('Eventos nos logs (e2e)', () => {
     it('Senha digitada no campo de e-mail: não aparece', async () => {
       await call('post', '/auth/login', {
         body: { email: 'minha-senha-unica', password: PASSWORD },
-        expect: 400,
+        expect: 401,
       });
       await call('post', '/auth/login', {
         body: { email: 'minha-senha-unica@x.com', password: PASSWORD },
@@ -372,6 +372,231 @@ describe('Eventos nos logs (e2e)', () => {
         event: 'category.updated',
         categoryId: category.id,
         active: false,
+      });
+    });
+  });
+
+  describe('Eventos do ciclo do ticket e de comentários', () => {
+    let categoryId: string;
+
+    beforeAll(async () => {
+      const category = await t.prisma.category.create({
+        data: { name: 'Financeiro' },
+      });
+      categoryId = category.id;
+    });
+
+    afterEach(async () => {
+      await t.prisma.ticket.deleteMany();
+    });
+
+    const newTicket = (
+      status: 'OPEN' | 'IN_PROGRESS' | 'WAITING_CUSTOMER',
+      assignee?: string,
+    ) =>
+      t.prisma.ticket.create({
+        data: {
+          title: 'Título do ticket',
+          description: 'Descrição do ticket',
+          priority: 'LOW',
+          status,
+          customerId: ids.ana,
+          categoryId,
+          assigneeId: assignee ? ids[assignee] : null,
+        },
+      });
+
+    const ticketBody = () => ({
+      title: 'Título do ticket',
+      description: 'Descrição do ticket',
+      priority: 'HIGH',
+      categoryId,
+    });
+
+    it('Ticket criado; Registros da mesma requisição', async () => {
+      const { res, events } = await call('post', '/tickets', {
+        as: 'ana',
+        body: ticketBody(),
+        expect: 201,
+      });
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        event: 'ticket.created',
+        level: 'info',
+        userId: ids.ana,
+        requestId: requestIdOf(res),
+        ticketId: res.body.id,
+        categoryId,
+        priority: 'HIGH',
+      });
+      expect((await t.requestLine(requestIdOf(res))).requestId).toBe(
+        events[0].requestId,
+      );
+    });
+
+    it('Requisições simultâneas: cada evento com o seu requestId e userId', async () => {
+      const authors = ['ana', 'bruno', 'ana', 'bruno', 'ana', 'bruno'];
+      const responses = await Promise.all(
+        authors.map((key) =>
+          t
+            .http()
+            .post('/tickets')
+            .set('Authorization', `Bearer ${tokens[key]}`)
+            .send(ticketBody())
+            .expect(201),
+        ),
+      );
+
+      for (const [i, res] of responses.entries()) {
+        const events = await t.eventsOf(requestIdOf(res));
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+          event: 'ticket.created',
+          ticketId: res.body.id,
+          userId: ids[authors[i]],
+        });
+      }
+    });
+
+    it('Atendente assume da fila: assigned e status_changed', async () => {
+      const ticket = await newTicket('OPEN');
+
+      const { events } = await call('patch', `/tickets/${ticket.id}/assign`, {
+        as: 'bia',
+        body: {},
+        expect: 200,
+      });
+
+      expect(events).toHaveLength(2);
+      expect(events[0]).toMatchObject({
+        event: 'ticket.assigned',
+        ticketId: ticket.id,
+        from: null,
+        to: ids.bia,
+        userId: ids.bia,
+      });
+      expect(events[1]).toMatchObject({
+        event: 'ticket.status_changed',
+        ticketId: ticket.id,
+        from: 'OPEN',
+        to: 'IN_PROGRESS',
+        trigger: 'assignment',
+      });
+    });
+
+    it('ADMIN atribui um ticket OPEN: assigned e status_changed', async () => {
+      const ticket = await newTicket('OPEN');
+
+      const { events } = await call('patch', `/tickets/${ticket.id}/assign`, {
+        as: 'diego',
+        body: { assigneeId: ids.bia },
+        expect: 200,
+      });
+
+      expect(names(events)).toEqual([
+        'ticket.assigned',
+        'ticket.status_changed',
+      ]);
+    });
+
+    it('Reatribuição: só assigned, com os dois ids', async () => {
+      const ticket = await newTicket('IN_PROGRESS', 'bia');
+
+      const { events } = await call('patch', `/tickets/${ticket.id}/assign`, {
+        as: 'diego',
+        body: { assigneeId: ids.carla },
+        expect: 200,
+      });
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        event: 'ticket.assigned',
+        from: ids.bia,
+        to: ids.carla,
+        userId: ids.diego,
+      });
+    });
+
+    it('Mudança de status', async () => {
+      const ticket = await newTicket('IN_PROGRESS', 'bia');
+
+      const { events } = await call('patch', `/tickets/${ticket.id}/status`, {
+        as: 'bia',
+        body: { status: 'RESOLVED' },
+        expect: 200,
+      });
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        event: 'ticket.status_changed',
+        level: 'info',
+        ticketId: ticket.id,
+        from: 'IN_PROGRESS',
+        to: 'RESOLVED',
+        trigger: 'manual',
+      });
+    });
+
+    it('transição recusada (422): nenhum evento', async () => {
+      const ticket = await newTicket('OPEN');
+
+      const { events } = await call('patch', `/tickets/${ticket.id}/status`, {
+        as: 'diego',
+        body: { status: 'IN_PROGRESS' },
+        expect: 422,
+      });
+
+      expect(events).toEqual([]);
+    });
+
+    it('Nota interna: isInternal, sem o texto', async () => {
+      const ticket = await newTicket('IN_PROGRESS', 'bia');
+
+      const { res, events } = await call(
+        'post',
+        `/tickets/${ticket.id}/comments`,
+        {
+          as: 'bia',
+          body: { body: 'texto-unico-da-nota', isInternal: true },
+          expect: 201,
+        },
+      );
+
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({
+        event: 'comment.created',
+        level: 'info',
+        ticketId: ticket.id,
+        commentId: res.body.id,
+        isInternal: true,
+        userId: ids.bia,
+      });
+      expect(t.raw.join('')).not.toContain('texto-unico-da-nota');
+    });
+
+    it('Retomada pelo cliente: comment.created e status_changed', async () => {
+      const ticket = await newTicket('WAITING_CUSTOMER', 'bia');
+
+      const { res, events } = await call(
+        'post',
+        `/tickets/${ticket.id}/comments`,
+        { as: 'ana', body: { body: 'Segue a resposta' }, expect: 201 },
+      );
+
+      expect(events).toHaveLength(2);
+      expect(events[0]).toMatchObject({
+        event: 'comment.created',
+        commentId: res.body.id,
+        isInternal: false,
+      });
+      expect(events[1]).toMatchObject({
+        event: 'ticket.status_changed',
+        ticketId: ticket.id,
+        from: 'WAITING_CUSTOMER',
+        to: 'IN_PROGRESS',
+        trigger: 'customer_comment',
+        userId: ids.ana,
       });
     });
   });

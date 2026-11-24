@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  Logger,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
@@ -236,6 +237,23 @@ describe('TicketsService', () => {
       });
     });
 
+    it('Disputa pelo mesmo ticket: só ticket.write_conflict', async () => {
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      prisma.ticket.findFirst.mockResolvedValue(ticket(TicketStatus.OPEN));
+      prisma.ticket.updateMany.mockResolvedValue({ count: 0 });
+
+      await service.assign(ticketId, {}, s1).catch(() => undefined);
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith('ticket.write_conflict', {
+        event: 'ticket.write_conflict',
+        ticketId,
+        operation: 'assign',
+      });
+      expect(log).not.toHaveBeenCalled();
+    });
+
     it('escrita sem efeito (count 0) → 409', async () => {
       prisma.ticket.findFirst.mockResolvedValue(ticket(TicketStatus.OPEN));
       prisma.ticket.updateMany.mockResolvedValue({ count: 0 });
@@ -361,6 +379,24 @@ describe('TicketsService', () => {
         where: { id: ticketId, status: TicketStatus.OPEN, assigneeId: null },
         data: { status: TicketStatus.CLOSED, closedAt: expect.any(Date) },
       });
+    });
+
+    it('conflito na mudança de status: só ticket.write_conflict', async () => {
+      const log = jest.spyOn(Logger.prototype, 'log').mockImplementation();
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      prisma.ticket.findFirst.mockResolvedValue(ticket(TicketStatus.OPEN));
+      prisma.ticket.updateMany.mockResolvedValue({ count: 0 });
+
+      await service
+        .changeStatus(ticketId, { status: 'CLOSED' }, admin)
+        .catch(() => undefined);
+
+      expect(warn).toHaveBeenCalledWith('ticket.write_conflict', {
+        event: 'ticket.write_conflict',
+        ticketId,
+        operation: 'status',
+      });
+      expect(log).not.toHaveBeenCalled();
     });
 
     it('escrita sem efeito (count 0) → 409', async () => {
