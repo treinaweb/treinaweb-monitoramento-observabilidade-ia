@@ -99,7 +99,14 @@ describe('AppLogger', () => {
       requestId: 'req-1',
       extra: 1,
     });
-    for (const key of ['level', 'time', 'msg', 'instance', 'context', 'requestId']) {
+    for (const key of [
+      'level',
+      'time',
+      'msg',
+      'instance',
+      'context',
+      'requestId',
+    ]) {
       expect(raw[0].split(`"${key}":`)).toHaveLength(2);
     }
   });
@@ -154,6 +161,23 @@ describe('AppLogger', () => {
     expect(lines()[0]).toMatchObject({
       msg: 'Erro não tratado',
       err: { type: 'object' },
+    });
+    expect(raw[0]).not.toContain('segredo-unico');
+  });
+
+  it('Error passado como campo err usa o mesmo serializador', () => {
+    const { logger, raw, lines } = setup();
+    const err = Object.assign(new Error('x'), {
+      name: 'PrismaClientValidationError',
+      stack: 'segredo-unico\n    at f (a.js:1:1)',
+      body: 'segredo-unico',
+    });
+
+    logger.error('falhou', { err }, 'Ctx');
+
+    expect(lines()[0].err).toEqual({
+      type: 'PrismaClientValidationError',
+      stack: '    at f (a.js:1:1)',
     });
     expect(raw[0]).not.toContain('segredo-unico');
   });

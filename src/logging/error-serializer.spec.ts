@@ -71,16 +71,19 @@ describe('serializeError', () => {
       ['DatabaseError', new (class DatabaseError extends Error {})(MULTILINE)],
     ];
 
-    it.each(errors)('%s: sem a mensagem, com as posições do stack', (type, error) => {
-      const result = serializeError(error);
+    it.each(errors)(
+      '%s: sem a mensagem, com as posições do stack',
+      (type, error) => {
+        const result = serializeError(error);
 
-      expect(result.type).toBe(type);
-      expect(JSON.stringify(result)).not.toContain(HASH);
-      expect(JSON.stringify(result)).not.toContain('invocation');
-      const lines = result.stack!.split('\n');
-      expect(lines.length).toBeGreaterThan(0);
-      expect(lines.every((line) => /^\s*at /.test(line))).toBe(true);
-    });
+        expect(result.type).toBe(type);
+        expect(JSON.stringify(result)).not.toContain(HASH);
+        expect(JSON.stringify(result)).not.toContain('invocation');
+        const lines = result.stack!.split('\n');
+        expect(lines.length).toBeGreaterThan(0);
+        expect(lines.every((line) => /^\s*at /.test(line))).toBe(true);
+      },
+    );
 
     it('mantém o code', () => {
       expect(serializeError(errors[1][1]).code).toBe('P2002');
