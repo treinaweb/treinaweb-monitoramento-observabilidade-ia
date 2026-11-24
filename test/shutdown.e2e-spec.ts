@@ -1,9 +1,13 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import type { Server } from 'node:http';
+import { once } from 'node:events';
+import { Agent, get, type Server } from 'node:http';
+import { connect } from 'node:net';
+import { Client } from 'pg';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { AppModule } from './../src/app.module.js';
+import { MetricsServer } from './../src/metrics/metrics-server.js';
 import { PrismaService } from './../src/prisma/prisma.service.js';
 import { PasswordHasher } from './../src/users/password-hasher.js';
 
@@ -99,5 +103,127 @@ describe('Encerramento gracioso (e2e)', () => {
     await expect(closing).resolves.toBe(true);
     expect(events).toEqual(['response', 'disconnect']);
     expect(disconnectSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+const createApp = async () => {
+  const moduleFixture = await Test.createTestingModule({
+    imports: [AppModule],
+  }).compile();
+  const app = moduleFixture.createNestApplication<INestApplication<App>>();
+  await app.listen(0);
+  return app;
+};
+
+describe('Encerramento do banco (e2e)', () => {
+  it('Conexões com o banco encerradas', async () => {
+    const name = `treinadesk-encerramento-${process.pid}`;
+    const original = process.env.DATABASE_URL!;
+    const url = new URL(original);
+    url.searchParams.set('application_name', name);
+    const observer = new Client({ connectionString: original });
+    await observer.connect();
+    const connections = async () => {
+      const { rows } = await observer.query<{ total: number }>(
+        'SELECT count(*)::int AS total FROM pg_stat_activity WHERE application_name = $1',
+        [name],
+      );
+      return rows[0].total;
+    };
+
+    try {
+      process.env.DATABASE_URL = url.toString();
+      const app = await createApp();
+      const prisma = app.get(PrismaService);
+      await Promise.all([prisma.user.count(), prisma.ticket.count()]);
+      expect(await connections()).toBeGreaterThan(0);
+
+      await app.close();
+
+      // O Postgres remove a conexão encerrada pouco depois.
+      const deadline = Date.now() + 2000;
+      while ((await connections()) > 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(await connections()).toBe(0);
+    } finally {
+      process.env.DATABASE_URL = original;
+      await observer.end();
+    }
+  });
+});
+
+// Spec application-metrics, "Métricas legíveis durante o encerramento".
+describe('Encerramento da porta de métricas (e2e)', () => {
+  it('Encerramento com a porta de métricas em uso: conexão mantida não atrasa', async () => {
+    const app = await createApp();
+    const port = await app.get(MetricsServer).listen(0);
+    // Conexão keep-alive ociosa, como a do coletor.
+    const agent = new Agent({ keepAlive: true });
+    await new Promise<void>((resolve, reject) => {
+      get({ port, path: '/metrics', agent }, (res) => {
+        res.resume();
+        res.on('end', resolve);
+      }).on('error', reject);
+    });
+
+    // E outra aberta sem enviar a requisição: o close() sozinho a esperaria.
+    const silent = connect(port, '127.0.0.1');
+    await once(silent, 'connect');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const start = Date.now();
+    await app.close();
+
+    expect(Date.now() - start).toBeLessThan(2000);
+    await expect(fetch(`http://127.0.0.1:${port}/metrics`)).rejects.toThrow();
+    agent.destroy();
+    silent.destroy();
+  });
+
+  it('sem porta de métricas aberta, o encerramento é o mesmo', async () => {
+    const app = await createApp();
+
+    await expect(app.close()).resolves.toBeUndefined();
+  });
+
+  it('Leitura com requisição em drenagem', async () => {
+    let reachedVerify!: () => void;
+    let releaseVerify!: () => void;
+    const inVerify = new Promise<void>((resolve) => (reachedVerify = resolve));
+    const gate = new Promise<void>((resolve) => (releaseVerify = resolve));
+    const real = new PasswordHasher();
+    const moduleFixture = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(PasswordHasher)
+      .useValue({
+        hash: (password: string) => real.hash(password),
+        verify: async () => {
+          reachedVerify();
+          await gate;
+          return false;
+        },
+      })
+      .compile();
+    const app = moduleFixture.createNestApplication<INestApplication<App>>();
+    await app.listen(0);
+    const port = await app.get(MetricsServer).listen(0);
+    const read = () => fetch(`http://127.0.0.1:${port}/metrics`);
+
+    const response = request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ email: 'ninguem@teste.com', password: PASSWORD })
+      .then((res) => res);
+    await inVerify;
+    const closing = app.close();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    expect((await read()).status).toBe(200);
+
+    releaseVerify();
+    expect((await response).status).toBe(401);
+    await closing;
+    await expect(read()).rejects.toThrow();
   });
 });
