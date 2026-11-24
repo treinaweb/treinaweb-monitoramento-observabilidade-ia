@@ -7,6 +7,7 @@ import { AppLogger } from '../../src/logging/app-logger.js';
 import { createLogger } from '../../src/logging/create-logger.js';
 import type { LogLevel } from '../../src/logging/log-level.js';
 import { setupLogging } from '../../src/logging/request-logging.js';
+import { setupHttpMetrics } from '../../src/metrics/http-metrics.js';
 import { setupOpenApi } from '../../src/openapi/setup-openapi.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 
@@ -30,7 +31,8 @@ export interface LoggedApp {
 
 export const isRequestLine = (line: Line) => line.context === 'HTTP';
 
-// Monta a app como o main.ts (logger, setupLogging, setupOpenApi), com as
+// Monta a app como o main.ts (logger, setupLogging,
+// setupHttpMetrics, setupOpenApi), com as
 // linhas gravadas em memória.
 export async function createLoggedApp(
   options: {
@@ -52,6 +54,7 @@ export async function createLoggedApp(
     .compile();
   const app = moduleRef.createNestApplication<INestApplication<App>>();
   setupLogging(app, root);
+  setupHttpMetrics(app);
   setupOpenApi(app);
   await app.listen(0);
 
