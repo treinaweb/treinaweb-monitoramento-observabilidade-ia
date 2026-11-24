@@ -1,10 +1,43 @@
 import 'dotenv/config';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
+import { AppLogger } from './logging/app-logger.js';
+import { createLogger, type RootLogger } from './logging/create-logger.js';
+import { serializeError } from './logging/error-serializer.js';
+import { DEFAULT_LOG_LEVEL, resolveLogLevel } from './logging/log-level.js';
+import { setupLogging } from './logging/request-logging.js';
 import { setupOpenApi } from './openapi/setup-openapi.js';
 
+// LOG_LEVEL inválida: registra a causa no formato dos demais logs e não sobe.
+function createRootLogger(): RootLogger {
+  try {
+    return createLogger({ level: resolveLogLevel(process.env.LOG_LEVEL) });
+  } catch (error) {
+    createLogger({ level: DEFAULT_LOG_LEVEL }).fatal(
+      { context: 'Bootstrap' },
+      error instanceof Error ? error.message : 'LOG_LEVEL inválida',
+    );
+    process.exit(1);
+  }
+}
+
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const logger = createRootLogger();
+  // Só observa: o Node continua terminando o processo com código 1. Cobre
+  // também promessas rejeitadas sem tratamento (ex.: porta em uso no listen).
+  process.on('uncaughtExceptionMonitor', (error) => {
+    logger.fatal(
+      { context: 'Process', err: serializeError(error) },
+      'Erro não tratado',
+    );
+  });
+
+  // Logger no create, e não em useLogger: a falha ao inicializar também sai
+  // em JSON.
+  const app = await NestFactory.create(AppModule, {
+    logger: new AppLogger(logger),
+  });
+  setupLogging(app, logger);
   setupOpenApi(app);
   // SIGTERM/SIGINT: para de aceitar conexões, conclui as requisições em
   // andamento e só então fecha o pool do banco (ver PrismaService).

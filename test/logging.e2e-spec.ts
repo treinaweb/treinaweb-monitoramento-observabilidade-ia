@@ -1,3 +1,4 @@
+import type { Server } from 'node:http';
 import { connect } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { CategoriesService } from './../src/categories/categories.service.js';
@@ -101,6 +102,7 @@ describe('Logs de requisição (e2e)', () => {
         data: {
           title: 'Um ticket',
           description: 'Descrição do ticket',
+          priority: 'LOW',
           customerId: userId,
           categoryId,
         },
@@ -237,6 +239,7 @@ describe('Logs de requisição (e2e)', () => {
         .send({
           title: 'Título válido',
           description: 'Descrição válida do ticket',
+          priority: 'LOW',
           categoryId: MISSING_ID,
         })
         .expect(422);
@@ -382,7 +385,9 @@ describe('Requisição cancelada pelo cliente (e2e)', () => {
         }),
     });
     try {
-      const { port } = t.app.getHttpServer().address() as AddressInfo;
+      const { port } = (
+        t.app.getHttpServer() as Server
+      ).address() as AddressInfo;
       const body = JSON.stringify({ email: 'x@teste.com', password: PASSWORD });
       const socket = connect(port, '127.0.0.1');
       socket.on('error', () => undefined);

@@ -14,6 +14,9 @@ export class PrismaService
   constructor() {
     super({
       adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
+      // Sem o trecho do código-fonte na mensagem. Não remove os argumentos da
+      // consulta: quem os tira dos logs é o serializeError (src/logging).
+      errorFormat: 'minimal',
     });
   }
 
