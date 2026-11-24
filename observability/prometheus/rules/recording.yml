@@ -1,0 +1,49 @@
+# Séries pré-calculadas, usadas pelos alertas e prontas para consulta.
+# Nome: <labels que sobram>:<métrica>:<operação e janela>.
+groups:
+  - name: http
+    rules:
+      # Requisições por segundo, por rota (todas as réplicas somadas).
+      - record: job_route:http_requests:rate2m
+        expr: |
+          sum by (job, method, route) (
+            rate(http_request_duration_seconds_count{job="api"}[2m])
+          )
+
+      # Proporção de respostas 5xx (0 a 1). O "or 0 *" dá zero quando ainda não
+      # houve 5xx; o "> 0" tira o valor quando não há tráfego.
+      - record: job:http_requests_5xx:ratio_rate2m
+        expr: |
+          (
+            sum by (job) (rate(http_request_duration_seconds_count{job="api", status=~"5.."}[2m]))
+            or
+            0 * sum by (job) (rate(http_request_duration_seconds_count{job="api"}[2m]))
+          )
+          /
+          (sum by (job) (rate(http_request_duration_seconds_count{job="api"}[2m])) > 0)
+
+      # As canceladas pelo cliente não entram na latência: não têm resposta.
+      - record: job_route:http_request_duration_seconds:p95_rate2m
+        expr: |
+          histogram_quantile(0.95, sum by (job, method, route, le) (
+            rate(http_request_duration_seconds_bucket{job="api", status!="aborted"}[2m])
+          ))
+
+      # Login e cadastros calculam o hash da senha (argon2), lento de propósito.
+      # Misturados às demais rotas, o p95 não mostraria nenhum dos dois.
+      - record: job_password_hash:http_request_duration_seconds:p95_rate2m
+        labels:
+          password_hash: "true"
+        expr: |
+          histogram_quantile(0.95, sum by (job, le) (
+            rate(http_request_duration_seconds_bucket{job="api", status!="aborted", method="POST", route=~"/auth/login|/users|/users/staff"}[2m])
+          ))
+      - record: job_password_hash:http_request_duration_seconds:p95_rate2m
+        labels:
+          password_hash: "false"
+        expr: |
+          histogram_quantile(0.95, sum by (job, le) (
+            rate(http_request_duration_seconds_bucket{job="api", status!="aborted", route!~"/auth/login|/users|/users/staff"}[2m])
+            or
+            rate(http_request_duration_seconds_bucket{job="api", status!="aborted", method!="POST", route=~"/auth/login|/users|/users/staff"}[2m])
+          ))

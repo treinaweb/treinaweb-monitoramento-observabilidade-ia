@@ -1,0 +1,133 @@
+# Alertas avaliados pelo Prometheus (aba Alerts). Não há Alertmanager: nada é
+# enviado. Os limites foram conferidos com o simulador de carga (ver README).
+# Todo alerta tem teste em ../tests/alerts.test.yml.
+groups:
+  - name: erros-e-latencia
+    rules:
+      - alert: ApiHighErrorRate
+        expr: job:http_requests_5xx:ratio_rate2m > 0.01
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Mais de 1% das respostas da API são 5xx
+          description: >-
+            Veja a rota e o status em http_request_duration_seconds_count e os
+            logs de nível error. Com P2028, confira também o pool do banco.
+
+      - alert: ApiHighLatency
+        expr: job_password_hash:http_request_duration_seconds:p95_rate2m{password_hash="false"} > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: p95 acima de 500 ms nas rotas comuns
+          description: >-
+            Compare as rotas em job_route:http_request_duration_seconds:p95_rate2m
+            e veja pool do banco, CPU e atraso do event loop por instância.
+
+      - alert: ApiSlowAuthentication
+        expr: job_password_hash:http_request_duration_seconds:p95_rate2m{password_hash="true"} > 3
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: p95 acima de 3 s em login e cadastros
+          description: >-
+            O hash da senha usa muita CPU. Veja process_cpu_seconds_total por
+            instância e a taxa de logins; escalar a API costuma resolver.
+
+  - name: capacidade-e-disponibilidade
+    rules:
+      - alert: DatabasePoolExhausted
+        expr: treinadesk_db_pool_waiting_requests > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Operações esperando conexão com o banco há 1 minuto
+          description: >-
+            O pool da instância está no limite. Veja consultas lentas no
+            Postgres e transações longas antes de aumentar o pool.
+
+      # Compara com o passado recente em vez de um número fixo: o ambiente pode
+      # ser escalado. Reduzir de propósito também dispara, por até 15 minutos.
+      - alert: ApiReplicaMissing
+        expr: |
+          (count(up{job="api"} == 1) or vector(0))
+          < max_over_time(count(up{job="api"})[15m:15s])
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: Há menos réplicas da API respondendo que há 15 minutos
+          description: >-
+            Uma réplica parou ou não responde à coleta. Veja docker compose ps e
+            os logs dela. Se a redução foi proposital, o alerta some sozinho.
+
+      # Sem nenhuma réplica por mais de 15 minutos, o alerta acima perde a
+      # referência; este continua.
+      - alert: ApiAbsent
+        expr: absent(up{job="api"})
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Nenhuma réplica da API foi encontrada
+          description: >-
+            Veja docker compose ps e, no Prometheus, Status > Target health. Se
+            a API está no ar, a descoberta pelo Docker falhou.
+
+      - alert: TargetDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Alvo não responde à coleta de métricas
+          description: >-
+            O alvo existe, mas /metrics não responde. Veja o erro em Status >
+            Target health e os logs da instância.
+
+      # A série do Traefik vai a 0 e some em ~15 s: quando o healthcheck do
+      # Docker também falha, ele remove o container. Por isso compara contagens
+      # em vez de procurar a série em 0.
+      - alert: ApiInstanceNotReady
+        expr: |
+          count(up{job="api"} == 1)
+          > (count(traefik_service_server_up{service="api@docker"} == 1) or vector(0))
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: Instância da API fora do rodízio do balanceador
+          description: >-
+            GET /health/ready não responde 200. Veja treinadesk_database_up e o
+            evento health.database.down nos logs.
+
+  - name: seguranca
+    rules:
+      - alert: RefreshTokenReused
+        expr: sum by (job) (increase(treinadesk_refresh_attempts_total{result="reused"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: Refresh token reutilizado nos últimos 5 minutos
+          description: >-
+            Pode ser roubo de sessão, ou duas abas renovando juntas. Nos logs,
+            auth.refresh.reused traz o usuário e quantas sessões foram revogadas.
+
+      - alert: HighLoginFailureRate
+        expr: |
+          (
+            sum by (job) (rate(treinadesk_login_attempts_total{result!="succeeded"}[5m]))
+            / sum by (job) (rate(treinadesk_login_attempts_total[5m]))
+          ) > 0.3
+          and sum by (job) (increase(treinadesk_login_attempts_total[5m])) >= 20
+        labels:
+          severity: warning
+        annotations:
+          summary: Mais de 30% dos logins recusados em 5 minutos
+          description: >-
+            Muitas contas desconhecidas sugerem varredura; senha errada em poucas
+            contas, força bruta. Veja result e os eventos auth.login.failed.

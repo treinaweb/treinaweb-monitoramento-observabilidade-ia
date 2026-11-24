@@ -1,0 +1,254 @@
+# Testes das regras de gravação. Rode com (na raiz do repositório):
+#   docker run --rm -v "$PWD/observability/prometheus:/p:ro" --entrypoint promtool \
+#     prom/prometheus:v3.16.0 test rules /p/tests/recording.test.yml /p/tests/alerts.test.yml
+rule_files:
+  - ../rules/recording.yml
+
+evaluation_interval: 5s
+fuzzy_compare: true
+
+tests:
+  - name: Proporção de erros (100 requisições por minuto, 5 com 500)
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="200"}'
+        values: '0+60x20'
+      - series: 'http_request_duration_seconds_count{job="api",instance="b",method="GET",route="/tickets",status="200"}'
+        values: '0+35x20'
+      - series: 'http_request_duration_seconds_count{job="api",instance="b",method="GET",route="/tickets",status="500"}'
+        values: '0+5x20'
+    promql_expr_test:
+      - expr: job:http_requests_5xx:ratio_rate2m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job:http_requests_5xx:ratio_rate2m{job="api"}'
+            value: 0.05
+      - expr: sum by (method, route) (job_route:http_requests:rate2m) * 60
+        eval_time: 10m
+        exp_samples:
+          - labels: '{method="GET",route="/tickets"}'
+            value: 100
+
+  - name: Sem nenhuma resposta 5xx, a proporção é zero
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="200"}'
+        values: '0+60x20'
+    promql_expr_test:
+      - expr: job:http_requests_5xx:ratio_rate2m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'job:http_requests_5xx:ratio_rate2m{job="api"}'
+            value: 0
+
+  - name: Sem tráfego, a proporção não tem valor
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="200"}'
+        values: '60+0x20'
+    promql_expr_test:
+      - expr: job:http_requests_5xx:ratio_rate2m >= 0
+        eval_time: 10m
+        exp_samples: []
+
+  - name: Latências separadas (login a 2 s, demais a 10 ms; canceladas fora)
+    interval: 5s
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.005"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.01"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.025"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.05"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.1"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.25"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.5"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="1"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="2.5"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="5"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="10"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="20"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="30"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="+Inf"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="POST",route="/auth/login",status="200"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="0.005"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="0.01"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="0.025"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="0.05"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="0.1"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="0.25"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="0.5"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="1"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="2.5"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="5"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="10"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="20"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="30"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users",status="201",le="+Inf"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="POST",route="/users",status="201"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.005"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.01"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.025"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.05"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.1"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.25"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.5"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="1"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="2.5"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="5"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="10"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="20"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="30"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="+Inf"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="200"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="0.005"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="0.01"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="0.025"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="0.05"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="0.1"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="0.25"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="0.5"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="1"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="2.5"}'
+        values: '0+1x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="5"}'
+        values: '0+1x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="10"}'
+        values: '0+1x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="20"}'
+        values: '0+1x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="30"}'
+        values: '0+1x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/users/staff",status="201",le="+Inf"}'
+        values: '0+1x120'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="POST",route="/users/staff",status="201"}'
+        values: '0+1x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="0.005"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="0.01"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="0.025"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="0.05"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="0.1"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="0.25"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="0.5"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="1"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="2.5"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="5"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="10"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="20"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="30"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/users",status="200",le="+Inf"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/users",status="200"}'
+        values: '0+5x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="0.005"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="0.01"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="0.025"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="0.05"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="0.1"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="0.25"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="0.5"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="1"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="2.5"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="5"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="10"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="20"}'
+        values: '0+0x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="30"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="aborted",le="+Inf"}'
+        values: '0+50x120'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="aborted"}'
+        values: '0+50x120'
+    promql_expr_test:
+      - expr: job_password_hash:http_request_duration_seconds:p95_rate2m{password_hash="false"} < 0.05
+        eval_time: 5m
+        exp_samples:
+          - labels: 'job_password_hash:http_request_duration_seconds:p95_rate2m{job="api",password_hash="false"}'
+            value: 0.00975
+      - expr: job_password_hash:http_request_duration_seconds:p95_rate2m{password_hash="true"} > bool 1
+        eval_time: 5m
+        exp_samples:
+          - labels: '{job="api",password_hash="true"}'
+            value: 1
+      - expr: job_route:http_request_duration_seconds:p95_rate2m{route="/users"} > bool 1
+        eval_time: 5m
+        exp_samples:
+          - labels: '{job="api",method="GET",route="/users"}'
+            value: 0
+          - labels: '{job="api",method="POST",route="/users"}'
+            value: 1

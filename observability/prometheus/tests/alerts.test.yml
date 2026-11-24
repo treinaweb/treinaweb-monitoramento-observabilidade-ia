@@ -1,0 +1,546 @@
+# Testes dos alertas: cada um tem um caso que dispara e um que não dispara.
+# Como rodar: ver recording.test.yml.
+rule_files:
+  - ../rules/recording.yml
+  - ../rules/alerts.yml
+
+evaluation_interval: 5s
+
+tests:
+  - name: Erros acima do limite (5% de 500)
+    interval: 5s
+    input_series:
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="200"}'
+        values: '0+19x84'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="500"}'
+        values: '0+1x84'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ApiHighErrorRate
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ApiHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              job: "api"
+            exp_annotations: &ApiHighErrorRate
+              summary: 'Mais de 1% das respostas da API são 5xx'
+              description: 'Veja a rota e o status em http_request_duration_seconds_count e os logs de nível error. Com P2028, confira também o pool do banco.'
+
+  - name: Erros do cliente não disparam
+    interval: 5s
+    input_series:
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="200"}'
+        values: '0+10x84'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="404"}'
+        values: '0+10x84'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ApiHighErrorRate
+        exp_alerts: []
+
+  - name: Erros abaixo do limite (0,5%)
+    interval: 5s
+    input_series:
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="200"}'
+        values: '0+199x84'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="500"}'
+        values: '0+1x84'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ApiHighErrorRate
+        exp_alerts: []
+
+  - name: Login lento não é latência geral
+    interval: 5s
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.005"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.01"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.025"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.05"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.1"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.25"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.5"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="1"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="2.5"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="5"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="10"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="20"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="30"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="+Inf"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="POST",route="/auth/login",status="200"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.005"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.01"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.025"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.05"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.1"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.25"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.5"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="1"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="2.5"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="5"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="10"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="20"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="30"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="+Inf"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="200"}'
+        values: '0+50x84'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ApiSlowAuthentication
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              job: "api"
+              password_hash: "true"
+            exp_annotations: &ApiSlowAuthentication
+              summary: 'p95 acima de 3 s em login e cadastros'
+              description: 'O hash da senha usa muita CPU. Veja process_cpu_seconds_total por instância e a taxa de logins; escalar a API costuma resolver.'
+      - eval_time: 5m
+        alertname: ApiHighLatency
+        exp_alerts: []
+
+  - name: Rotas comuns lentas, login normal
+    interval: 5s
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.005"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.01"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.025"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.05"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.1"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.25"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="0.5"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="1"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="2.5"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="5"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="10"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="20"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="30"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="POST",route="/auth/login",status="200",le="+Inf"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="POST",route="/auth/login",status="200"}'
+        values: '0+5x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.005"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.01"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.025"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.05"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.1"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.25"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="0.5"}'
+        values: '0+0x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="1"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="2.5"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="5"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="10"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="20"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="30"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_bucket{job="api",instance="a",method="GET",route="/tickets",status="200",le="+Inf"}'
+        values: '0+50x84'
+      - series: 'http_request_duration_seconds_count{job="api",instance="a",method="GET",route="/tickets",status="200"}'
+        values: '0+50x84'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ApiHighLatency
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ApiHighLatency
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              job: "api"
+              password_hash: "false"
+            exp_annotations: &ApiHighLatency
+              summary: 'p95 acima de 500 ms nas rotas comuns'
+              description: 'Compare as rotas em job_route:http_request_duration_seconds:p95_rate2m e veja pool do banco, CPU e atraso do event loop por instância.'
+      - eval_time: 5m
+        alertname: ApiSlowAuthentication
+        exp_alerts: []
+
+  - name: Pool esgotado
+    interval: 5s
+    input_series:
+      - series: 'treinadesk_db_pool_waiting_requests{job="api",instance="a"}'
+        values: '0x12 5x24'
+      - series: 'treinadesk_db_pool_waiting_requests{job="api",instance="b"}'
+        values: '0x36'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: DatabasePoolExhausted
+        exp_alerts: []
+      - eval_time: 2m50s
+        alertname: DatabasePoolExhausted
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              job: "api"
+              instance: "a"
+            exp_annotations: &DatabasePoolExhausted
+              summary: 'Operações esperando conexão com o banco há 1 minuto'
+              description: 'O pool da instância está no limite. Veja consultas lentas no Postgres e transações longas antes de aumentar o pool.'
+
+  - name: Espera curta por conexão (30 s)
+    interval: 5s
+    input_series:
+      - series: 'treinadesk_db_pool_waiting_requests{job="api",instance="a"}'
+        values: '0x12 5x6 0x30'
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: DatabasePoolExhausted
+        exp_alerts: []
+      - eval_time: 2m50s
+        alertname: DatabasePoolExhausted
+        exp_alerts: []
+
+  - name: Réplica derrubada (some da descoberta)
+    interval: 5s
+    input_series:
+      - series: 'up{job="api",instance="a"}'
+        values: '1x180'
+      - series: 'up{job="api",instance="b"}'
+        values: '1x180'
+      - series: 'up{job="api",instance="c"}'
+        values: '1x120 stale'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ApiReplicaMissing
+        exp_alerts: []
+      - eval_time: 11m10s
+        alertname: ApiReplicaMissing
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations: &ApiReplicaMissing
+              summary: 'Há menos réplicas da API respondendo que há 15 minutos'
+              description: 'Uma réplica parou ou não responde à coleta. Veja docker compose ps e os logs dela. Se a redução foi proposital, o alerta some sozinho.'
+      - eval_time: 11m10s
+        alertname: ApiAbsent
+        exp_alerts: []
+      - eval_time: 11m10s
+        alertname: TargetDown
+        exp_alerts: []
+
+  - name: Escala para cima de 3 para 5
+    interval: 5s
+    input_series:
+      - series: 'up{job="api",instance="a"}'
+        values: '1x180'
+      - series: 'up{job="api",instance="b"}'
+        values: '1x180'
+      - series: 'up{job="api",instance="c"}'
+        values: '1x180'
+      - series: 'up{job="api",instance="d"}'
+        values: '_x120 1x60'
+      - series: 'up{job="api",instance="e"}'
+        values: '_x120 1x60'
+    alert_rule_test:
+      - eval_time: 10m10s
+        alertname: ApiReplicaMissing
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: ApiReplicaMissing
+        exp_alerts: []
+
+  - name: Redução proposital de 5 para 3
+    interval: 5s
+    input_series:
+      - series: 'up{job="api",instance="a"}'
+        values: '1x480'
+      - series: 'up{job="api",instance="b"}'
+        values: '1x480'
+      - series: 'up{job="api",instance="c"}'
+        values: '1x480'
+      - series: 'up{job="api",instance="d"}'
+        values: '1x120 stale'
+      - series: 'up{job="api",instance="e"}'
+        values: '1x120 stale'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ApiReplicaMissing
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations: *ApiReplicaMissing
+      - eval_time: 26m
+        alertname: ApiReplicaMissing
+        exp_alerts: []
+
+  - name: Todas as instâncias sumiram
+    interval: 5s
+    input_series:
+      - series: 'up{job="api",instance="a"}'
+        values: '1x24 stale'
+      - series: 'up{job="prometheus",instance="p"}'
+        values: '1x360'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ApiAbsent
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ApiAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              job: "api"
+            exp_annotations: &ApiAbsent
+              summary: 'Nenhuma réplica da API foi encontrada'
+              description: 'Veja docker compose ps e, no Prometheus, Status > Target health. Se a API está no ar, a descoberta pelo Docker falhou.'
+      - eval_time: 4m
+        alertname: ApiReplicaMissing
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations: *ApiReplicaMissing
+      - eval_time: 25m
+        alertname: ApiAbsent
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              job: "api"
+            exp_annotations: *ApiAbsent
+
+  - name: Alvo sem responder à coleta
+    interval: 5s
+    input_series:
+      - series: 'up{job="api",instance="a"}'
+        values: '1x24 0x36'
+      - series: 'up{job="api",instance="b"}'
+        values: '1x60'
+      - series: 'up{job="traefik",instance="traefik:8080"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 2m30s
+        alertname: TargetDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: TargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              job: "api"
+              instance: "a"
+            exp_annotations: &TargetDown
+              summary: 'Alvo não responde à coleta de métricas'
+              description: 'O alvo existe, mas /metrics não responde. Veja o erro em Status > Target health e os logs da instância.'
+
+  - name: Instância viva sem banco (0 no balanceador e depois removida dele)
+    interval: 5s
+    input_series:
+      - series: 'up{job="api",instance="a"}'
+        values: '1x48'
+      - series: 'up{job="api",instance="b"}'
+        values: '1x48'
+      - series: 'traefik_service_server_up{job="traefik",instance="traefik:8080",service="api@docker",url="http://10.0.0.2:3000"}'
+        values: '1x24 0x2 stale'
+      - series: 'traefik_service_server_up{job="traefik",instance="traefik:8080",service="api@docker",url="http://10.0.0.3:3000"}'
+        values: '1x48'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ApiInstanceNotReady
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ApiInstanceNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations: &ApiInstanceNotReady
+              summary: 'Instância da API fora do rodízio do balanceador'
+              description: 'GET /health/ready não responde 200. Veja treinadesk_database_up e o evento health.database.down nos logs.'
+      - eval_time: 3m
+        alertname: TargetDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ApiReplicaMissing
+        exp_alerts: []
+
+  - name: Banco parado, nenhuma instância registrada no balanceador
+    interval: 5s
+    input_series:
+      - series: 'up{job="api",instance="a"}'
+        values: '1x48'
+      - series: 'up{job="api",instance="b"}'
+        values: '1x48'
+      - series: 'traefik_service_server_up{job="traefik",instance="traefik:8080",service="api@docker",url="http://10.0.0.2:3000"}'
+        values: '1x24 0x2 stale'
+      - series: 'traefik_service_server_up{job="traefik",instance="traefik:8080",service="api@docker",url="http://10.0.0.3:3000"}'
+        values: '1x24 0x2 stale'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ApiInstanceNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations: *ApiInstanceNotReady
+
+  - name: Instância mantida como 0 no balanceador
+    interval: 5s
+    input_series:
+      - series: 'up{job="api",instance="a"}'
+        values: '1x48'
+      - series: 'traefik_service_server_up{job="traefik",instance="traefik:8080",service="api@docker",url="http://10.0.0.2:3000"}'
+        values: '1x24 0x24'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ApiInstanceNotReady
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+            exp_annotations: *ApiInstanceNotReady
+
+  - name: Réplica parada some dos dois lados
+    interval: 5s
+    input_series:
+      - series: 'up{job="api",instance="a"}'
+        values: '1x48'
+      - series: 'up{job="api",instance="b"}'
+        values: '1x24 stale'
+      - series: 'traefik_service_server_up{job="traefik",instance="traefik:8080",service="api@docker",url="http://10.0.0.2:3000"}'
+        values: '1x48'
+      - series: 'traefik_service_server_up{job="traefik",instance="traefik:8080",service="api@docker",url="http://10.0.0.3:3000"}'
+        values: '1x24 stale'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ApiInstanceNotReady
+        exp_alerts: []
+
+  - name: Réplica nova ainda entrando no rodízio (20 s)
+    interval: 5s
+    input_series:
+      - series: 'up{job="api",instance="a"}'
+        values: '1x48'
+      - series: 'up{job="api",instance="b"}'
+        values: '_x24 1x24'
+      - series: 'traefik_service_server_up{job="traefik",instance="traefik:8080",service="api@docker",url="http://10.0.0.2:3000"}'
+        values: '1x48'
+      - series: 'traefik_service_server_up{job="traefik",instance="traefik:8080",service="api@docker",url="http://10.0.0.3:3000"}'
+        values: '_x28 1x20'
+    alert_rule_test:
+      - eval_time: 2m20s
+        alertname: ApiInstanceNotReady
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ApiInstanceNotReady
+        exp_alerts: []
+
+  - name: Primeira reutilização de refresh token
+    interval: 5s
+    input_series:
+      - series: 'treinadesk_refresh_attempts_total{job="api",instance="a",result="reused"}'
+        values: '0x12 1x120'
+      - series: 'treinadesk_refresh_attempts_total{job="api",instance="b",result="reused"}'
+        values: '0x132'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RefreshTokenReused
+        exp_alerts: []
+      - eval_time: 1m30s
+        alertname: RefreshTokenReused
+        exp_alerts:
+          - exp_labels:
+              severity: "critical"
+              job: "api"
+            exp_annotations: &RefreshTokenReused
+              summary: 'Refresh token reutilizado nos últimos 5 minutos'
+              description: 'Pode ser roubo de sessão, ou duas abas renovando juntas. Nos logs, auth.refresh.reused traz o usuário e quantas sessões foram revogadas.'
+      - eval_time: 10m
+        alertname: RefreshTokenReused
+        exp_alerts: []
+
+  - name: Poucas tentativas de login, todas recusadas
+    interval: 5s
+    input_series:
+      - series: 'treinadesk_login_attempts_total{job="api",instance="a",result="succeeded"}'
+        values: '0x120'
+      - series: 'treinadesk_login_attempts_total{job="api",instance="a",result="wrong_password"}'
+        values: '0x12 1x11 2x11 3x11 4x11 5x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: HighLoginFailureRate
+        exp_alerts: []
+
+  - name: Muitas recusas (50 de 100 em 5 min)
+    interval: 5s
+    input_series:
+      - series: 'treinadesk_login_attempts_total{job="api",instance="a",result="succeeded"}'
+        values: '0+1x120'
+      - series: 'treinadesk_login_attempts_total{job="api",instance="a",result="wrong_password"}'
+        values: '0+0.5x120'
+      - series: 'treinadesk_login_attempts_total{job="api",instance="a",result="unknown_account"}'
+        values: '0+0.5x120'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: HighLoginFailureRate
+        exp_alerts:
+          - exp_labels:
+              severity: "warning"
+              job: "api"
+            exp_annotations: &HighLoginFailureRate
+              summary: 'Mais de 30% dos logins recusados em 5 minutos'
+              description: 'Muitas contas desconhecidas sugerem varredura; senha errada em poucas contas, força bruta. Veja result e os eventos auth.login.failed.'
+
+  - name: Recusas normais (10%)
+    interval: 5s
+    input_series:
+      - series: 'treinadesk_login_attempts_total{job="api",instance="a",result="succeeded"}'
+        values: '0+9x120'
+      - series: 'treinadesk_login_attempts_total{job="api",instance="a",result="wrong_password"}'
+        values: '0+1x120'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: HighLoginFailureRate
+        exp_alerts: []
+
