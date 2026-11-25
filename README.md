@@ -35,7 +35,7 @@ Simula produção na sua máquina: a mesma imagem da API roda em **3 réplicas**
 Pré-requisito: Docker com o plugin Compose v2 (`docker compose version`). O Compose lê o `.env` da raiz e exige `JWT_ACCESS_SECRET` (veja o `.env.example`).
 
 ```bash
-docker compose up -d --wait                   # build + postgres + migrate + 3 réplicas + Traefik
+docker compose up -d --wait                   # build + postgres + migrate + 3 réplicas + Traefik + Prometheus + Grafana
 docker compose --profile seed run --rm seed   # opcional: ADMIN + usuários e dados de teste
 ```
 
@@ -44,6 +44,7 @@ docker compose --profile seed run --rm seed   # opcional: ADMIN + usuários e da
 | http://localhost:8080 | API pelo balanceador (ex.: http://localhost:8080/docs) |
 | http://localhost:8081 | Dashboard do Traefik (sem autenticação; só local)      |
 | http://localhost:9090 | Prometheus (sem autenticação; só nesta máquina)        |
+| http://localhost:3002 | Grafana: dashboards sem login (só nesta máquina)       |
 | `localhost:5433`      | Postgres do ambiente (`treinadesk`/`treinadesk`)       |
 
 As réplicas não publicam porta; o acesso é sempre pelo balanceador. Para ver o rodízio, chame várias vezes `curl localhost:8080/health/live`: o campo `instance` muda a cada resposta.
@@ -174,7 +175,7 @@ traefik_service_server_up{service="api@docker"}
 | `RefreshTokenReused`    | `critical` | qualquer reutilização de refresh token em 5 min                       |
 | `HighLoginFailureRate`  | `warning`  | mais de 30% dos logins recusados em 5 min, com ao menos 20 tentativas |
 
-- Os alertas aparecem em http://localhost:9090/alerts; **nada é enviado** (não há Alertmanager).
+- Os alertas aparecem em http://localhost:9090/alerts e no Grafana; **nada é enviado** (não há Alertmanager).
 - **Réplica morta some** da descoberta em vez de ficar com `up == 0`; por isso `ApiReplicaMissing` conta réplicas. **Reduzir de propósito** (`--scale`) também o dispara, por até 15 minutos.
 - **Réplica viva sem banco** tem `up == 1`, mas sai do rodízio: no Traefik, a série dela vai a `0` e some em ~15 s. O `ApiInstanceNotReady` compara as duas contagens; `treinadesk_database_up` mostra qual é.
 - **Com o simulador** (3 réplicas, medido na criação das regras): `steady` e `spike` não disparam erro, latência, pool nem réplica. O `ramp` dispara `ApiSlowAuthentication`; erros (até 1,9%), latência (p95 até 2,3 s) e pool (até 105 operações à espera) passam dos limites por menos tempo que o exigido e ficam *pending*. `HighLoginFailureRate` dispara nos três: o simulador reutiliza sessões, então há poucos logins legítimos perto das senhas erradas que ele injeta.
@@ -187,6 +188,43 @@ docker run --rm -v "$PWD/observability/prometheus:/p:ro" --entrypoint promtool \
 
 - **Só para uso local**: para descobrir as réplicas, o Prometheus roda como root e lê o `docker.sock`, o que equivale a controlar a máquina. Não leve essa configuração para produção. Mantenha um ambiente por vez: a descoberta enxerga os containers de todos os projetos Compose da máquina.
 - **Verificação**: `docker compose up -d --wait --build && scripts/verify-metrics.sh` (não apaga volumes; escala, para e religa serviços).
+
+## Dashboards
+
+O [Grafana](https://grafana.com/docs/grafana/latest/) do ambiente de produção local, em http://localhost:3002, exibe as métricas do Prometheus. Abre direto na Visão geral, **sem login**. Para ver os painéis com vida, rode o [simulador de carga](#simulador-de-carga).
+
+| Dashboard       | Pergunta                        | Mostra                                                                    |
+| --------------- | ------------------------------- | ------------------------------------------------------------------------- |
+| **Visão geral** | A API está bem agora?           | tráfego, 5xx, p95, réplicas no ar e aptas, alertas (também nos gráficos)  |
+| **Instâncias**  | Qual réplica está mal, por quê? | tráfego, CPU, memória, event loop, GC e pool do banco, por réplica        |
+| **Negócio**     | O que acontece no helpdesk?     | fluxo de tickets, tempos, conflitos, comentários, logins e sessões        |
+
+Todo painel tem uma descrição (o "i" ao lado do título). O que mais engana:
+
+- **5xx e p95** usam as regras de gravação e os limites dos alertas, com janela de 2 minutos: painel e alerta mostram sempre o mesmo valor.
+- **"sem tráfego" não é 0%**: sem requisições, não há proporção a calcular.
+- **No ar x aptas**: uma réplica viva sem banco está no ar, mas fora do rodízio do balanceador.
+- **Negócio é fluxo, não estoque**: "abertos no período" não é "em aberto agora" (isso é estado do banco, não métrica). Os valores são extrapolados e podem ter casas decimais, e os painéis de tempo ficam vazios com pouco uso.
+- **Instância removida** continua na lista enquanto estiver no período, para você poder investigar a que caiu.
+- **`HighLoginFailureRate`** dispara com o simulador: é esperado (veja [Métricas](#métricas)).
+
+**Editar um dashboard**: o arquivo em `observability/grafana/dashboards/` é a fonte de verdade. A interface não salva por cima nem exclui, e o que for criado nela **some quando o container é recriado** (não há volume).
+
+1. Entre como `admin` em http://localhost:3002/login. A senha é `GRAFANA_ADMIN_PASSWORD` do `.env` (padrão `troque-esta-senha`; uma mudança vale após `docker compose up -d grafana`). O admin também usa o _Explore_, para consultas livres.
+2. _Edit_, mude o que quiser e, na seta ao lado de _Save_, escolha **_Save as copy_** com _Copy tags_ ligado. (O _Save_ comum é recusado e só oferece o formato V2; a exportação exige uma versão salva.)
+3. Na cópia, _Export_ (barra lateral) → _Export as code_ → _Advanced options_ → _Model_: **_Classic_**. No JSON, devolva o `uid` e o `title` originais e apague o `id`; substitua o arquivo. Em segundos o Grafana mostra a versão nova, e a cópia pode ser excluída.
+4. Rode a verificação e faça o commit.
+
+```bash
+scripts/verify-grafana.sh --static      # só os arquivos, em segundos
+docker compose up -d --wait --build && scripts/verify-grafana.sh   # completa (~10 min)
+```
+
+A verificação completa usa o simulador, executa **toda** consulta dos painéis e reprova a que não devolve dados: é ela que percebe uma métrica renomeada. Ela não apaga volumes, mas para, escala e recria serviços (inclusive o Grafana: exporte antes o que criou na interface).
+
+- **Alertas** são do Prometheus; o Grafana só os mostra (painel da Visão geral e _Alerting_).
+- **Sem internet**: nada é baixado nem enviado; plugins, telemetria e verificação de versão estão desligados.
+- **Só para uso local**: qualquer visitante lê tudo, inclusive a configuração do Prometheus. A porta só atende nesta máquina; não leve o acesso anônimo para produção.
 
 ## Simulador de carga
 
