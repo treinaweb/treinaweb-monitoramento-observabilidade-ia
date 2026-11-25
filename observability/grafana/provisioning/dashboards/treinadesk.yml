@@ -1,0 +1,13 @@
+# O arquivo é a fonte de verdade: a interface não salva por cima nem exclui.
+apiVersion: 1
+
+providers:
+  - name: treinadesk
+    type: file
+    folder: TreinaDesk
+    folderUid: treinadesk
+    allowUiUpdates: false
+    disableDeletion: true
+    updateIntervalSeconds: 10
+    options:
+      path: /etc/grafana/dashboards

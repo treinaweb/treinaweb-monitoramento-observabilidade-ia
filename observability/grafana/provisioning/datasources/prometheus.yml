@@ -1,0 +1,17 @@
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    # Fixo: todo painel o referencia.
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      # Igual ao scrape_interval do Prometheus: base do $__rate_interval.
+      timeInterval: 5s
+      # Mostra em Alerting as regras do Prometheus, somente leitura.
+      manageAlerts: true
