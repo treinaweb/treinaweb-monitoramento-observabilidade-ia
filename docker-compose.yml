@@ -11,8 +11,8 @@
 #
 # Variáveis lidas do .env da raiz (interpolação do Compose): JWT_ACCESS_SECRET
 # (obrigatória), JWT_ACCESS_EXPIRES_IN, REFRESH_TOKEN_TTL_DAYS, LOG_LEVEL,
-# ADMIN_EMAIL, ADMIN_PASSWORD e API_REPLICAS. O DATABASE_URL do .env NÃO é usado aqui: os
-# containers falam com o serviço postgres pela rede do Compose.
+# ADMIN_EMAIL, ADMIN_PASSWORD, API_REPLICAS e GRAFANA_ADMIN_PASSWORD. O DATABASE_URL do .env
+# NÃO é usado aqui: os containers falam com o serviço postgres pela rede do Compose.
 name: treinadesk
 
 x-database-url: &database-url postgresql://treinadesk:treinadesk@postgres:5432/treinadesk
@@ -156,6 +156,40 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # Exibe as métricas do Prometheus. Tudo vem do repositório (fonte de dados e
+  # dashboards) e das variáveis abaixo: sem volume, o que for criado pela
+  # interface some quando o container é recriado. Nada depende dele.
+  grafana:
+    image: grafana/grafana:13.3.1
+    environment:
+      # ATENÇÃO, só para ambiente local: qualquer visitante lê tudo, inclusive
+      # a configuração do Prometheus. Editar e usar o Explore exige o admin.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-troque-esta-senha}
+      GF_USERS_HOME_PAGE: /d/visao-geral
+      # Nada é baixado nem enviado: funciona sem internet e é igual para todos.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+    # 3002: a 3000 é da API em desenvolvimento e a 3001, do frontend Next.js.
+    ports:
+      - "127.0.0.1:3002:3000"
+    # Diretórios, não arquivos: editores trocam o inode, e um arquivo montado
+    # sozinho não seria recarregado.
+    volumes:
+      - ./observability/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./observability/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./observability/grafana/dashboards:/etc/grafana/dashboards:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
   # Sob demanda: docker compose --profile seed run --rm seed
   # NODE_ENV=development para o prisma/seed.ts carregar também os dados de teste.
