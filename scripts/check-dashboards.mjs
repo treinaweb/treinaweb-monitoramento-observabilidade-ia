@@ -1,0 +1,295 @@
+// Verifica os dashboards versionados; usado por scripts/verify-grafana.sh.
+//
+//   static <dir> <alerts.yml>       arquivos: formato, descrições, limites
+//   loaded <dir>                    o Grafana carregou cada arquivo como está
+//   data <dir> [uid]                toda consulta responde e tem dados
+//   instances <dir> <regex> <n|id>  consultas de Instâncias devolvem só/todas
+//   value <dir> <uid> <painel>      soma do último valor do painel, ou "vazio"
+//   labels <dir> <uid> <painel> <a,b>  labels devolvidas pelo painel
+//
+// Sem dependências. Imprime um problema por linha e sai com 1 se houver algum.
+import { readdirSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+
+const GRAFANA = process.env.GRAFANA_URL ?? 'http://localhost:3002';
+const DATASOURCE = 'prometheus';
+// Consultas em que zero é um valor de verdade quando a série some. Nas demais,
+// "or vector(0)" esconderia uma métrica renomeada.
+const ZERO_WHEN_ABSENT = [
+  'count(up{job="api"} == 1) or vector(0)',
+  'count(traefik_service_server_up{service="api@docker"} == 1) or vector(0)',
+];
+// Alertas cujos painéis precisam ter a mesma série e o mesmo limite.
+const ALERTS_WITH_PANEL = [
+  'ApiHighErrorRate',
+  'ApiHighLatency',
+  'ApiSlowAuthentication',
+];
+
+const problems = [];
+const problem = (where, what) => problems.push(`${where}: ${what}`);
+
+function load(dir, uid) {
+  const files = readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+  if (files.length === 0) problem(dir, 'nenhum dashboard');
+  const dashboards = [];
+  for (const file of files) {
+    try {
+      const dashboard = JSON.parse(readFileSync(join(dir, file), 'utf8'));
+      dashboards.push({ file, dashboard });
+    } catch (error) {
+      problem(file, `JSON inválido (${error.message})`);
+    }
+  }
+  return dashboards.filter((d) => !uid || d.dashboard.uid === uid);
+}
+
+const panelName = (dashboard, panel) =>
+  `${dashboard.title} / ${panel.title || `painel ${panel.id} sem título`}`;
+
+const panelsOf = (dashboard) => dashboard.panels ?? [];
+
+function findPanel(dir, uid, title) {
+  const panel = load(dir, uid)
+    .flatMap((d) => panelsOf(d.dashboard))
+    .find((p) => p.title === title);
+  if (!panel) throw new Error(`painel não encontrado: ${uid} / ${title}`);
+  return panel;
+}
+
+// ---- arquivos
+
+// "expr: SÉRIE > LIMITE", em uma linha, dos alertas da lista.
+function alertLimits(file) {
+  const yaml = readFileSync(file, 'utf8');
+  return ALERTS_WITH_PANEL.map((name) => {
+    const match = yaml.match(
+      new RegExp(`- alert: ${name}\\n\\s+expr: (.+) > ([\\d.]+)\\n`),
+    );
+    if (!match) problem(file, `${name} sem "expr: série > limite"`);
+    return { name, series: match?.[1], limit: Number(match?.[2]) };
+  }).filter((a) => a.series);
+}
+
+function thresholds(panel) {
+  const steps = panel.fieldConfig?.defaults?.thresholds?.steps ?? [];
+  // O primeiro (null) e o 0 só dão cor: sem valor e dentro do limite.
+  return steps.map((s) => s.value).filter((v) => v > 0);
+}
+
+function checkPanel(dashboard, panel) {
+  const where = panelName(dashboard, panel);
+  if (panel.type === 'row') return problem(where, 'use painéis sem linhas');
+  if (!panel.title?.trim()) problem(where, 'sem título');
+  if (!panel.description?.trim()) problem(where, 'sem descrição');
+  if (panel.datasource?.uid !== DATASOURCE)
+    problem(where, `datasource diferente de ${DATASOURCE}`);
+  if (!panel.targets?.length) problem(where, 'sem consultas');
+
+  for (const target of panel.targets ?? []) {
+    const { expr } = target;
+    if (!expr?.trim()) {
+      problem(where, `consulta ${target.refId} vazia`);
+      continue;
+    }
+    if (target.datasource?.uid !== DATASOURCE)
+      problem(where, `consulta ${target.refId} em outro datasource`);
+    if (expr.includes('vector(0)') && !ZERO_WHEN_ABSENT.includes(expr))
+      problem(where, 'vector(0) esconderia uma métrica ausente');
+    // Com consulta de intervalo, o número mostraria o último valor não nulo
+    // mesmo depois de a série acabar.
+    if (panel.type === 'stat' && !target.instant)
+      problem(where, 'número com consulta de intervalo');
+    if (/http_request_duration_seconds_bucket|status=~"5/.test(expr))
+      problem(where, 'use as regras de gravação para 5xx e p95');
+    if (/instance="/.test(expr)) problem(where, 'instância fixa na consulta');
+    if (dashboard.uid === 'instancias' && !expr.includes('instance=~"$instance"'))
+      problem(where, 'não filtra por $instance');
+  }
+}
+
+function checkStatic(dir, alertsFile) {
+  const dashboards = load(dir);
+  for (const { file, dashboard } of dashboards) {
+    if (dashboard.apiVersion || dashboard.schemaVersion !== 42) {
+      problem(file, 'não está no modelo clássico (schemaVersion 42)');
+      continue;
+    }
+    if (dashboard.uid !== basename(file, '.json'))
+      problem(file, `uid "${dashboard.uid}" diferente do nome do arquivo`);
+    if ('id' in dashboard) problem(file, 'remova o id (é de cada servidor)');
+    if (!dashboard.title?.trim()) problem(file, 'sem título');
+    if (!dashboard.tags?.includes('treinadesk'))
+      problem(file, 'sem a tag treinadesk');
+    if (!dashboard.links?.some((l) => l.tags?.includes('treinadesk')))
+      problem(file, 'sem os links para os outros dashboards');
+
+    const panels = panelsOf(dashboard);
+    if (panels.length === 0) problem(file, 'sem painéis');
+    if (new Set(panels.map((p) => p.id)).size !== panels.length)
+      problem(file, 'ids de painel repetidos');
+    for (const panel of panels) checkPanel(dashboard, panel);
+  }
+
+  const overview = dashboards.find((d) => d.dashboard.uid === 'visao-geral');
+  if (!overview) return problem(dir, 'falta visao-geral.json');
+  for (const { name, series, limit } of alertLimits(alertsFile)) {
+    const panels = panelsOf(overview.dashboard).filter((p) =>
+      p.targets?.some((t) => t.expr === series),
+    );
+    if (panels.length === 0) problem('Visão geral', `sem painel de ${name} (${series})`);
+    for (const panel of panels) {
+      const got = thresholds(panel);
+      if (got.length !== 1 || got[0] !== limit)
+        problem(
+          panelName(overview.dashboard, panel),
+          `limite ${got.join(', ') || 'ausente'}; o de ${name} é ${limit}`,
+        );
+    }
+  }
+}
+
+// ---- consultas
+
+async function post(path, body) {
+  const response = await fetch(GRAFANA + path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
+  });
+  return response.json();
+}
+
+// Como o painel faria. O backend resolve $__rate_interval e $__range; as
+// variáveis do dashboard são resolvidas pelo navegador, e aqui.
+async function run(target, from, instance = '.*') {
+  const { refId = 'A', instant, interval, format } = target;
+  const result = await post('/api/ds/query', {
+    from,
+    to: 'now',
+    queries: [
+      {
+        refId,
+        datasource: { uid: DATASOURCE, type: 'prometheus' },
+        expr: target.expr.replaceAll('$instance', instance),
+        instant: Boolean(instant),
+        range: !instant,
+        interval,
+        format,
+        intervalMs: 5000,
+        maxDataPoints: 500,
+      },
+    ],
+  });
+  const { error, frames = [] } = result.results?.[refId] ?? {
+    error: result.message ?? 'sem resposta',
+  };
+  // Uma série por campo numérico. Nulos (NaN, vazios) não são valores.
+  const series = frames.flatMap((frame) =>
+    frame.schema.fields.flatMap((field, i) =>
+      field.type !== 'number'
+        ? []
+        : [
+            {
+              labels: field.labels ?? {},
+              values: frame.data.values[i].filter((v) => Number.isFinite(v)),
+            },
+          ],
+    ),
+  );
+  return { error, series: series.filter((s) => s.values.length > 0) };
+}
+
+const isAlert = (expr) => expr.includes('ALERTS');
+
+async function checkData(dir, uid) {
+  for (const { dashboard } of load(dir, uid)) {
+    const from = dashboard.time?.from ?? 'now-30m';
+    const queries = [
+      ...panelsOf(dashboard).flatMap((panel) =>
+        (panel.targets ?? []).map((target) => ({
+          where: panelName(dashboard, panel),
+          target,
+        })),
+      ),
+      ...(dashboard.annotations?.list ?? [])
+        .filter((a) => a.expr)
+        .map((a) => ({ where: `${dashboard.title} / anotação ${a.name}`, target: a })),
+    ];
+    if (queries.length === 0) problem(dashboard.title, 'sem consultas');
+    for (const { where, target } of queries) {
+      const { error, series } = await run({ ...target, refId: 'A' }, from);
+      if (error) problem(where, error);
+      else if (series.length === 0 && !isAlert(target.expr))
+        problem(where, `sem dados: ${target.expr}`);
+    }
+  }
+}
+
+async function checkLoaded(dir) {
+  for (const { file, dashboard } of load(dir)) {
+    const response = await fetch(`${GRAFANA}/api/dashboards/uid/${dashboard.uid}`);
+    const loaded = response.ok ? (await response.json()).dashboard : undefined;
+    const same =
+      loaded?.title === dashboard.title &&
+      loaded?.panels?.length === panelsOf(dashboard).length;
+    if (!same) problem(file, 'não foi carregado como está no arquivo');
+  }
+}
+
+// expected: uma contagem ("3") ou a única instância esperada.
+async function checkInstances(dir, regex, expected) {
+  for (const { dashboard } of load(dir, 'instancias')) {
+    if (panelsOf(dashboard).length === 0) problem(dashboard.title, 'sem painéis');
+    for (const panel of panelsOf(dashboard)) {
+      for (const target of panel.targets) {
+        const { error, series } = await run(target, 'now-1m', regex);
+        const found = [...new Set(series.map((s) => s.labels.instance))];
+        const right = /^\d$/.test(expected)
+          ? found.length === Number(expected)
+          : found.length === 1 && found[0] === expected;
+        if (error || !right)
+          problem(panelName(dashboard, panel), error ?? `instâncias: ${found}`);
+      }
+    }
+  }
+}
+
+async function value(dir, uid, title) {
+  const panel = findPanel(dir, uid, title);
+  const { error, series } = await run(panel.targets[0], 'now-1h');
+  if (error) throw new Error(error);
+  console.log(
+    series.length === 0
+      ? 'vazio'
+      : series.reduce((total, s) => total + s.values.at(-1), 0),
+  );
+}
+
+async function labels(dir, uid, title, names) {
+  const panel = findPanel(dir, uid, title);
+  const { series } = await run(
+    { ...panel.targets[0], format: 'time_series' },
+    'now-15m',
+  );
+  for (const s of series)
+    console.log(names.split(',').map((n) => s.labels[n]).join(' '));
+}
+
+const commands = {
+  static: checkStatic,
+  loaded: checkLoaded,
+  data: checkData,
+  instances: checkInstances,
+  value,
+  labels,
+};
+const [command, ...args] = process.argv.slice(2);
+try {
+  await commands[command](...args);
+} catch (error) {
+  problem(command, error.message);
+}
+for (const p of problems) console.log(p);
+process.exitCode = problems.length > 0 ? 1 : 0;
