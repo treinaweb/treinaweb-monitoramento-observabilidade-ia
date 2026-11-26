@@ -102,6 +102,9 @@ services:
       # Descoberta pelo Prometheus (observability/prometheus/prometheus.yml).
       - prometheus.scrape=true
       - prometheus.port=9464
+      # Coleta dos logs pelo Alloy (observability/alloy/config.alloy). Só a API:
+      # os do Postgres e do Traefik trazem e-mail, IP e URL.
+      - logs.collect=true
 
   traefik:
     image: traefik:v3.6
@@ -157,14 +160,54 @@ services:
       timeout: 3s
       retries: 10
 
-  # Exibe as métricas do Prometheus. Tudo vem do repositório (fonte de dados e
-  # dashboards) e das variáveis abaixo: sem volume, o que for criado pela
-  # interface some quando o container é recriado. Nada depende dele.
+  # Guarda os logs coletados pelo Alloy. Sem autenticação e, por isso, sem porta
+  # no host: a consulta passa pelo Grafana. Sem healthcheck: a imagem não tem
+  # shell; o Prometheus o acompanha (job loki). Nada depende dele.
+  loki:
+    image: grafana/loki:3.7.10
+    volumes:
+      - ./observability/loki/loki.yml:/etc/loki/local-config.yaml:ro
+      - lokidata:/loki
+
+  # Coleta os logs dos containers marcados com logs.collect=true e os envia ao
+  # Loki. Nada depende dele.
+  alloy:
+    image: grafana/alloy:v1.22.0
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --disable-reporting
+    # Interface com o grafo do pipeline, sem autenticação: só na própria máquina.
+    ports:
+      - "127.0.0.1:12345:12345"
+    # ATENÇÃO, só para ambiente local: roda como root e lê o socket do Docker, e
+    # quem o lê controla o host (o :ro não limita a API do Docker).
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Até onde cada container foi lido: sem isso, recriar repetiria as linhas.
+      - alloydata:/var/lib/alloy/data
+    # A imagem não tem wget nem curl.
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - 'exec 3<>/dev/tcp/127.0.0.1/12345 && printf "GET /-/ready HTTP/1.0\r\n\r\n" >&3 && head -n 1 <&3 | grep -q " 200 "'
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # Exibe as métricas do Prometheus e os logs do Loki. Tudo vem do repositório
+  # (fontes de dados e dashboards) e das variáveis abaixo: sem volume, o que for
+  # criado pela interface some quando o container é recriado. Nada depende dele.
   grafana:
     image: grafana/grafana:13.3.1
     environment:
       # ATENÇÃO, só para ambiente local: qualquer visitante lê tudo, inclusive
-      # a configuração do Prometheus. Editar e usar o Explore exige o admin.
+      # os logs e a configuração do Prometheus e do Loki. Editar e usar o Explore exige o admin.
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-troque-esta-senha}
@@ -236,3 +279,5 @@ services:
 volumes:
   pgdata:
   prometheusdata:
+  lokidata:
+  alloydata:
