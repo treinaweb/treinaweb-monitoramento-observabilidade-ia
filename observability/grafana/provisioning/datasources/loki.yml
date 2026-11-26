@@ -1,0 +1,21 @@
+apiVersion: 1
+
+datasources:
+  - name: Loki
+    # Fixo: os painéis do dashboard Logs o referenciam.
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    editable: false
+    jsonData:
+      maxLines: 500
+      derivedFields:
+        # Do requestId de uma linha à requisição inteira, em todas as réplicas.
+        # Leva ao dashboard, e não ao Explore, que o visitante não tem. O $$
+        # escapa a interpolação deste arquivo.
+        - name: Requisição inteira
+          matcherType: label
+          matcherRegex: requestId
+          url: /d/logs?var-requestId=$${__value.raw}&$${__url_time_range}
+          urlDisplayLabel: Ver a requisição inteira

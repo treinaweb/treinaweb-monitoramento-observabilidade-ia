@@ -39,6 +39,18 @@
       "icon": "external link",
       "tooltip": "",
       "url": ""
+    },
+    {
+      "type": "link",
+      "title": "Erros nos logs",
+      "url": "/d/logs?var-level=error&var-level=fatal",
+      "tags": [],
+      "asDropdown": false,
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "icon": "doc",
+      "tooltip": "Linhas de nível error e fatal no mesmo período"
     }
   ],
   "templating": {

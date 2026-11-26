@@ -119,6 +119,13 @@
           "color": {
             "mode": "palette-classic-by-name"
           },
+          "links": [
+            {
+              "title": "Logs desta instância",
+              "url": "/d/logs?var-instance=${__field.labels.instance}&${__url_time_range}",
+              "targetBlank": false
+            }
+          ],
           "custom": {
             "drawStyle": "line",
             "lineInterpolation": "linear",
@@ -196,6 +203,13 @@
           "color": {
             "mode": "palette-classic-by-name"
           },
+          "links": [
+            {
+              "title": "Logs desta instância",
+              "url": "/d/logs?var-instance=${__field.labels.instance}&${__url_time_range}",
+              "targetBlank": false
+            }
+          ],
           "custom": {
             "drawStyle": "line",
             "lineInterpolation": "linear",
@@ -274,6 +288,13 @@
           "color": {
             "mode": "palette-classic-by-name"
           },
+          "links": [
+            {
+              "title": "Logs desta instância",
+              "url": "/d/logs?var-instance=${__field.labels.instance}&${__url_time_range}",
+              "targetBlank": false
+            }
+          ],
           "custom": {
             "drawStyle": "line",
             "lineInterpolation": "linear",
@@ -356,6 +377,13 @@
           "color": {
             "mode": "palette-classic-by-name"
           },
+          "links": [
+            {
+              "title": "Logs desta instância",
+              "url": "/d/logs?var-instance=${__field.labels.instance}&${__url_time_range}",
+              "targetBlank": false
+            }
+          ],
           "custom": {
             "drawStyle": "line",
             "lineInterpolation": "linear",
@@ -438,6 +466,13 @@
           "color": {
             "mode": "palette-classic-by-name"
           },
+          "links": [
+            {
+              "title": "Logs desta instância",
+              "url": "/d/logs?var-instance=${__field.labels.instance}&${__url_time_range}",
+              "targetBlank": false
+            }
+          ],
           "custom": {
             "drawStyle": "line",
             "lineInterpolation": "linear",
@@ -515,6 +550,13 @@
           "color": {
             "mode": "palette-classic-by-name"
           },
+          "links": [
+            {
+              "title": "Logs desta instância",
+              "url": "/d/logs?var-instance=${__field.labels.instance}&${__url_time_range}",
+              "targetBlank": false
+            }
+          ],
           "custom": {
             "drawStyle": "line",
             "lineInterpolation": "linear",
@@ -593,6 +635,13 @@
           "color": {
             "mode": "palette-classic-by-name"
           },
+          "links": [
+            {
+              "title": "Logs desta instância",
+              "url": "/d/logs?var-instance=${__field.labels.instance}&${__url_time_range}",
+              "targetBlank": false
+            }
+          ],
           "custom": {
             "drawStyle": "line",
             "lineInterpolation": "linear",
@@ -670,6 +719,13 @@
           "color": {
             "mode": "palette-classic-by-name"
           },
+          "links": [
+            {
+              "title": "Logs desta instância",
+              "url": "/d/logs?var-instance=${__field.labels.instance}&${__url_time_range}",
+              "targetBlank": false
+            }
+          ],
           "custom": {
             "drawStyle": "line",
             "lineInterpolation": "linear",
@@ -749,6 +805,13 @@
           "color": {
             "mode": "palette-classic-by-name"
           },
+          "links": [
+            {
+              "title": "Logs desta instância",
+              "url": "/d/logs?var-instance=${__field.labels.instance}&${__url_time_range}",
+              "targetBlank": false
+            }
+          ],
           "custom": {
             "drawStyle": "line",
             "lineInterpolation": "stepAfter",
