@@ -3,16 +3,33 @@
 //   static <dir> <alerts.yml>       arquivos: formato, descrições, limites
 //   loaded <dir>                    o Grafana carregou cada arquivo como está
 //   data <dir> [uid]                toda consulta responde e tem dados
+//   valid <dir> [uid]               toda consulta responde, mesmo vazia
 //   instances <dir> <regex> <n|id>  consultas de Instâncias devolvem só/todas
 //   value <dir> <uid> <painel>      soma do último valor do painel, ou "vazio"
 //   labels <dir> <uid> <painel> <a,b>  labels devolvidas pelo painel
+//   lines <dir> [variável=valor...]  linhas do dashboard Logs com esses filtros
 //
 // Sem dependências. Imprime um problema por linha e sai com 1 se houver algum.
 import { readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 const GRAFANA = process.env.GRAFANA_URL ?? 'http://localhost:3002';
-const DATASOURCE = 'prometheus';
+// Uma fonte por dashboard: sem logs, os de métricas continuam inteiros.
+const LOGS = 'logs';
+const datasourceOf = (uid) => (uid === LOGS ? 'loki' : 'prometheus');
+// Sem filtros, como o dashboard abre.
+const VARIABLES = {
+  instance: '.*',
+  level: '.*',
+  route: '',
+  event: '',
+  requestId: '',
+  text: '',
+};
+const ERRORS_LINK = '/d/logs?var-level=error&var-level=fatal';
+const INSTANCE_LINK =
+  '/d/logs?var-instance=${__field.labels.instance}&${__url_time_range}';
+const REFERENCE = 'A contagem de referência é a das métricas';
 // Consultas em que zero é um valor de verdade quando a série some. Nas demais,
 // "or vector(0)" esconderia uma métrica renomeada.
 const ZERO_WHEN_ABSENT = [
@@ -82,8 +99,9 @@ function checkPanel(dashboard, panel) {
   if (panel.type === 'row') return problem(where, 'use painéis sem linhas');
   if (!panel.title?.trim()) problem(where, 'sem título');
   if (!panel.description?.trim()) problem(where, 'sem descrição');
-  if (panel.datasource?.uid !== DATASOURCE)
-    problem(where, `datasource diferente de ${DATASOURCE}`);
+  const datasource = datasourceOf(dashboard.uid);
+  if (panel.datasource?.uid !== datasource)
+    problem(where, `datasource diferente de ${datasource}`);
   if (!panel.targets?.length) problem(where, 'sem consultas');
 
   for (const target of panel.targets ?? []) {
@@ -92,8 +110,15 @@ function checkPanel(dashboard, panel) {
       problem(where, `consulta ${target.refId} vazia`);
       continue;
     }
-    if (target.datasource?.uid !== DATASOURCE)
+    if (target.datasource?.uid !== datasource)
       problem(where, `consulta ${target.refId} em outro datasource`);
+    if (datasource === 'loki') {
+      for (const name of Object.keys(VARIABLES))
+        if (!expr.includes(`$${name}`)) problem(where, `não filtra por ${name}`);
+      if (panel.type !== 'logs' && !panel.description?.includes(REFERENCE))
+        problem(where, `descrição sem "${REFERENCE}"`);
+      continue;
+    }
     if (expr.includes('vector(0)') && !ZERO_WHEN_ABSENT.includes(expr))
       problem(where, 'vector(0) esconderia uma métrica ausente');
     // Com consulta de intervalo, o número mostraria o último valor não nulo
@@ -106,6 +131,12 @@ function checkPanel(dashboard, panel) {
     if (dashboard.uid === 'instancias' && !expr.includes('instance=~"$instance"'))
       problem(where, 'não filtra por $instance');
   }
+
+  if (
+    dashboard.uid === 'instancias' &&
+    !panel.fieldConfig?.defaults?.links?.some((l) => l.url === INSTANCE_LINK)
+  )
+    problem(where, 'sem o link para os logs da instância');
 }
 
 function checkStatic(dir, alertsFile) {
@@ -131,8 +162,15 @@ function checkStatic(dir, alertsFile) {
     for (const panel of panels) checkPanel(dashboard, panel);
   }
 
+  for (const uid of ['visao-geral', 'instancias', 'negocio', LOGS])
+    if (!dashboards.some((d) => d.dashboard.uid === uid))
+      problem(dir, `falta ${uid}.json`);
   const overview = dashboards.find((d) => d.dashboard.uid === 'visao-geral');
-  if (!overview) return problem(dir, 'falta visao-geral.json');
+  if (!overview) return;
+  if (
+    !overview.dashboard.links?.some((l) => l.url === ERRORS_LINK && l.keepTime)
+  )
+    problem('Visão geral', 'sem o link para os erros nos logs');
   for (const { name, series, limit } of alertLimits(alertsFile)) {
     const panels = panelsOf(overview.dashboard).filter((p) =>
       p.targets?.some((t) => t.expr === series),
@@ -163,18 +201,23 @@ async function post(path, body) {
 
 // Como o painel faria. O backend resolve $__rate_interval e $__range; as
 // variáveis do dashboard são resolvidas pelo navegador, e aqui.
-async function run(target, from, instance = '.*') {
+async function run(target, from, variables = {}) {
   const { refId = 'A', instant, interval, format } = target;
+  const type = target.datasource?.type ?? 'prometheus';
+  let { expr } = target;
+  for (const [name, value] of Object.entries({ ...VARIABLES, ...variables }))
+    expr = expr.replaceAll(`$${name}`, value);
   const result = await post('/api/ds/query', {
     from,
     to: 'now',
     queries: [
       {
         refId,
-        datasource: { uid: DATASOURCE, type: 'prometheus' },
-        expr: target.expr.replaceAll('$instance', instance),
-        instant: Boolean(instant),
-        range: !instant,
+        datasource: { uid: type, type },
+        expr,
+        ...(type === 'loki'
+          ? { queryType: 'range', maxLines: target.maxLines }
+          : { instant: Boolean(instant), range: !instant }),
         interval,
         format,
         intervalMs: 5000,
@@ -185,6 +228,10 @@ async function run(target, from, instance = '.*') {
   const { error, frames = [] } = result.results?.[refId] ?? {
     error: result.message ?? 'sem resposta',
   };
+  const lines = frames.flatMap((frame) => {
+    const i = frame.schema.fields.findIndex((f) => ['Line', 'body'].includes(f.name));
+    return i < 0 ? [] : frame.data.values[i];
+  });
   // Uma série por campo numérico. Nulos (NaN, vazios) não são valores.
   const series = frames.flatMap((frame) =>
     frame.schema.fields.flatMap((field, i) =>
@@ -198,12 +245,12 @@ async function run(target, from, instance = '.*') {
           ],
     ),
   );
-  return { error, series: series.filter((s) => s.values.length > 0) };
+  return { error, lines, series: series.filter((s) => s.values.length > 0) };
 }
 
 const isAlert = (expr) => expr.includes('ALERTS');
 
-async function checkData(dir, uid) {
+async function checkData(dir, uid, needData = true) {
   for (const { dashboard } of load(dir, uid)) {
     const from = dashboard.time?.from ?? 'now-30m';
     const queries = [
@@ -219,9 +266,13 @@ async function checkData(dir, uid) {
     ];
     if (queries.length === 0) problem(dashboard.title, 'sem consultas');
     for (const { where, target } of queries) {
-      const { error, series } = await run({ ...target, refId: 'A' }, from);
+      const { error, lines, series } = await run({ ...target, refId: 'A' }, from);
       if (error) problem(where, error);
-      else if (series.length === 0 && !isAlert(target.expr))
+      else if (
+        needData &&
+        series.length + lines.length === 0 &&
+        !isAlert(target.expr)
+      )
         problem(where, `sem dados: ${target.expr}`);
     }
   }
@@ -244,7 +295,9 @@ async function checkInstances(dir, regex, expected) {
     if (panelsOf(dashboard).length === 0) problem(dashboard.title, 'sem painéis');
     for (const panel of panelsOf(dashboard)) {
       for (const target of panel.targets) {
-        const { error, series } = await run(target, 'now-1m', regex);
+        const { error, series } = await run(target, 'now-1m', {
+          instance: regex,
+        });
         const found = [...new Set(series.map((s) => s.labels.instance))];
         const right = /^\d$/.test(expected)
           ? found.length === Number(expected)
@@ -277,13 +330,25 @@ async function labels(dir, uid, title, names) {
     console.log(names.split(',').map((n) => s.labels[n]).join(' '));
 }
 
+async function lines(dir, ...filters) {
+  const panel = findPanel(dir, LOGS, 'Linhas');
+  const variables = Object.fromEntries(
+    filters.map((f) => [f.slice(0, f.indexOf('=')), f.slice(f.indexOf('=') + 1)]),
+  );
+  const result = await run(panel.targets[0], 'now-30m', variables);
+  if (result.error) throw new Error(result.error);
+  for (const line of result.lines) console.log(line);
+}
+
 const commands = {
   static: checkStatic,
   loaded: checkLoaded,
   data: checkData,
+  valid: (dir, uid) => checkData(dir, uid, false),
   instances: checkInstances,
   value,
   labels,
+  lines,
 };
 const [command, ...args] = process.argv.slice(2);
 try {

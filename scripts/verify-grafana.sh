@@ -59,6 +59,16 @@ js() {
   ' "$1"
 }
 
+# js_lines <expressão>: uma linha JSON por registro ("lines").
+js_lines() {
+  node -e '
+    const raw = require("node:fs").readFileSync(0, "utf8").split("\n").filter(Boolean);
+    let out;
+    try { const lines = raw.map((l) => JSON.parse(l)); out = eval(process.argv[1]); } catch {}
+    console.log(out ?? "nada");
+  ' "$1"
+}
+
 get() { curl -s --max-time 10 "$@" || true; }
 status() { curl -s -o /dev/null --max-time 10 -w '%{http_code}' "$@" || true; }
 
@@ -101,7 +111,7 @@ admin_password() {
 titles() { # títulos e pastas dos dashboards, em ordem
   get "$@" | js 'j.map((d) => `${d.folderTitle}/${d.title}`).sort().join(", ")'
 }
-EXPECTED_TITLES="TreinaDesk/Instâncias, TreinaDesk/Negócio, TreinaDesk/Visão geral"
+EXPECTED_TITLES="TreinaDesk/Instâncias, TreinaDesk/Logs, TreinaDesk/Negócio, TreinaDesk/Visão geral"
 SEARCH="$GRAFANA_URL/api/search?type=dash-db"
 home_title() { get "$1/api/dashboards/uid/visao-geral" | js 'j.dashboard.title'; }
 
@@ -142,8 +152,8 @@ rejects() {
   fi
 }
 
-# Autotestes: cada um altera uma cópia do primeiro painel da Visão geral.
-# broken <expressão sobre "d" (o dashboard)>: imprime o diretório da cópia.
+# Autotestes: cada um altera uma cópia de um dashboard (padrão: visao-geral).
+# broken <expressão sobre "d" (o dashboard)> [uid]: imprime o diretório da cópia.
 broken() {
   local dir
   dir=$(mktemp -d -p "$TMP")
@@ -154,7 +164,7 @@ broken() {
     const d = JSON.parse(fs.readFileSync(file, "utf8"));
     eval(change);
     fs.writeFileSync(file, JSON.stringify(d));
-  ' "$dir/visao-geral.json" "$1" 2>/dev/null || true
+  ' "$dir/${2:-visao-geral}.json" "$1" 2>/dev/null || true
   echo "$dir"
 }
 
@@ -178,6 +188,22 @@ rejects "Mesma série e mesmo limite: alerta com outro limite" "o de ApiHighLate
   dashboards static "$DASHBOARDS" "$TMP/alerts.yml"
 rejects "Mesma série e mesmo limite: painel com outra série" "sem painel de ApiHighErrorRate" \
   dashboards static "$(broken 'for (const p of d.panels) for (const t of p.targets) t.expr = t.expr.replace("5xx:ratio_rate2m", "5xx:outra")')" "$ALERTS"
+
+rejects "painel do Loki fora do dashboard Logs" "datasource diferente de prometheus" \
+  dashboards static "$(broken 'd.panels[0].datasource.uid = "loki"')" "$ALERTS"
+rejects "painel do Prometheus no dashboard Logs" "datasource diferente de loki" \
+  dashboards static "$(broken 'd.panels[0].datasource.uid = "prometheus"' logs)" "$ALERTS"
+rejects "Filtros: painel que ignora um filtro" "não filtra por requestId" \
+  dashboards static "$(broken 'd.panels[0].targets[0].expr = d.panels[0].targets[0].expr.replace("$requestId", "")' logs)" "$ALERTS"
+rejects "Aviso sobre os números" "contagem de referência" \
+  dashboards static "$(broken 'd.panels[0].description = "x"' logs)" "$ALERTS"
+rejects "Da Visão geral: sem o link" "sem o link para os erros nos logs" \
+  dashboards static "$(broken 'd.links = d.links.filter((l) => l.type !== "link")')" "$ALERTS"
+rejects "De uma instância: sem o link" "sem o link para os logs da instância" \
+  dashboards static "$(broken 'd.panels[0].fieldConfig.defaults.links = []' instancias)" "$ALERTS"
+check "De uma linha à requisição: link" 1 \
+  "$(grep -cF 'url: /d/logs?var-requestId=$${__value.raw}&$${__url_time_range}' \
+    observability/grafana/provisioning/datasources/loki.yml || true)"
 
 $STATIC && finish
 
@@ -209,6 +235,12 @@ check "Visitante tenta excluir" 403 "$(status -X DELETE "$GRAFANA_URL/api/dashbo
 check "Visitante tenta administrar" 403 "$(status "$GRAFANA_URL/api/org/users")"
 check "Visitante tenta apagar séries" 403 \
   "$(status -g -X POST "$GRAFANA_URL/api/datasources/proxy/uid/prometheus/api/v1/admin/tsdb/delete_series?match[]=up")"
+LOKI_PROXY="$GRAFANA_URL/api/datasources/proxy/uid/loki"
+check "Visitante tenta incluir logs" 403 \
+  "$(post "{\"streams\":[{\"stream\":{\"service\":\"forjado\"},\"values\":[[\"$(date +%s)000000000\",\"x\"]]}]}" \
+    -o /dev/null -w '%{http_code}' "$LOKI_PROXY/loki/api/v1/push")"
+check "Visitante tenta apagar logs" 403 \
+  "$(status -g -X POST "$LOKI_PROXY/loki/api/v1/delete?query={service=\"api\"}&start=1&end=$(date +%s)")"
 check "Visitante sem Explore" false \
   "$(get "$GRAFANA_URL/api/access-control/user/permissions" | js '"datasources:explore" in j')"
 check "Regras visíveis" 10 \
@@ -272,7 +304,7 @@ else
 fi
 
 sed -i 's/"title": "Negócio"/"title": "Negócio alterado"/' "$TMP/dashboards/negocio.json" 2>/dev/null || true
-expect "Arquivo alterado" 30 "TreinaDesk/Instâncias, TreinaDesk/Negócio alterado, TreinaDesk/Visão geral" isolated_titles
+expect "Arquivo alterado" 30 "${EXPECTED_TITLES/Negócio/Negócio alterado}" isolated_titles
 docker rm -f "$ISOLATED" >/dev/null 2>&1 || true
 ISOLATED=""
 
@@ -311,11 +343,14 @@ passes "Dashboards carregados como no arquivo" dashboards loaded "$DASHBOARDS"
 passes "Tráfego normal" dashboards data "$DASHBOARDS" visao-geral
 passes "consultas de Instâncias" dashboards data "$DASHBOARDS" instancias
 passes "Uso simulado" dashboards data "$DASHBOARDS" negocio
+passes "consultas de Logs" dashboards data "$DASHBOARDS" logs
 passes "Três instâncias ($REPLICAS)" dashboards instances "$DASHBOARDS" '.*' "$REPLICAS"
 one=$(docker compose ps -q api | sed -n 1p | cut -c1-12)
 passes "Uma instância escolhida" dashboards instances "$DASHBOARDS" "$one" "$one"
 rejects "Métrica inexistente" "$first: sem dados" \
   dashboards data "$(broken 'd.panels[0].targets[0].expr = "metrica_inexistente"')" visao-geral
+rejects "consulta de logs sem dados" "Logs / Linhas por nível: sem dados" \
+  dashboards data "$(broken 'd.panels[0].targets[0].expr = "count_over_time({service=\"inexistente\"}[$__auto])"' logs)" logs
 rejects "consulta inválida" "$first: " \
   dashboards data "$(broken 'd.panels[0].targets[0].expr = "up{{"')" visao-geral
 
@@ -379,7 +414,32 @@ expect "Alerta disparado" 30 "RefreshTokenReused firing critical" firing
 check "alertas marcados no tempo" true \
   "$(js 'j.annotations.list.some((a) => a.enable && a.expr.includes("ALERTS{alertstate=\"firing\"}"))' <"$DASHBOARDS/visao-geral.json")"
 
+section "filtros dos logs"
+
+# logs [variável=valor...]: linhas que o painel mostraria.
+logs() { dashboards lines "$DASHBOARDS" "$@"; }
+
+plain=$(docker run -d --label logs.collect=true --label com.docker.compose.service=api \
+  --entrypoint sh postgres:17-alpine -c "echo texto-solto-$$; sleep 5")
+has_plain() { logs | grep -cxF "texto-solto-$$"; }
+expect "Sem filtros" 30 1 has_plain
+docker rm -f "$plain" >/dev/null 2>&1 || true
+
+request="verify-012-$$-$RANDOM"
+curl -s -o /dev/null -H "X-Request-Id: $request" "$LB_URL/docs-json" || true
+one_request() { logs "requestId=$request" | js 'j.requestId'; }
+expect "Requisição" 20 "$request" one_request
+check "Nível" "error" "$(logs 'level=error' | js_lines '[...new Set(lines.map((l) => l.level))].join()')"
+check "texto literal" 1 "$(logs "requestId=$request" "text=\"route\":\"/docs-json\"" | wc -l)"
+check "Filtros combinados" 0 "$(logs "requestId=$request" "level=error" | wc -l)"
+
 section "falhas reais"
+
+docker compose stop loki >/dev/null 2>&1 || true
+passes "Armazenamento de logs parado: Visão geral" dashboards valid "$DASHBOARDS" visao-geral
+passes "Armazenamento de logs parado: Instâncias" dashboards valid "$DASHBOARDS" instancias
+passes "Armazenamento de logs parado: Negócio" dashboards valid "$DASHBOARDS" negocio
+docker compose up -d --wait loki >/dev/null 2>&1 || true
 
 # Sem requisições desde o fim do fluxo acima (as sondas não contam). A regra
 # tem janela de 2 min; o limite de 5 min é o do cenário.

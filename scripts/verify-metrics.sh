@@ -156,6 +156,9 @@ else
   fail "instance igual ao dos logs (métricas: $from_metrics; logs: $from_logs)"
 fi
 
+expect "Pipeline em execução: coletor" 30 1 'up{job="alloy"}'
+expect "Pipeline em execução: armazenamento" 30 1 'up{job="loki"}'
+
 got=$(query 'max(scrape_duration_seconds{job="api"}) < 4' 'r.length')
 if [[ $got == 1 ]]; then ok "coleta dentro do tempo"; else fail "coleta dentro do tempo"; fi
 
