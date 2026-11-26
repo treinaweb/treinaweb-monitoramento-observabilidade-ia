@@ -1,0 +1,99 @@
+// Coleta os logs dos containers marcados com logs.collect=true e os envia ao
+// Loki. A linha segue inteira: aqui só se decide por quais campos ela é
+// encontrada. O grafo deste pipeline está em http://localhost:12345.
+
+discovery.docker "containers" {
+	host             = "unix:///var/run/docker.sock"
+	refresh_interval = "5s"
+
+	filter {
+		name   = "label"
+		values = ["logs.collect=true"]
+	}
+
+	// exited: o que uma réplica escreveu antes de falhar ao subir. O que já foi
+	// lido não se repete (as posições ficam no volume).
+	filter {
+		name   = "status"
+		values = ["running", "exited"]
+	}
+}
+
+discovery.relabel "containers" {
+	targets = discovery.docker.containers.targets
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		target_label  = "service"
+	}
+
+	// Os 12 primeiros caracteres do id: o instance dos logs e das métricas.
+	rule {
+		source_labels = ["__meta_docker_container_id"]
+		regex         = "(.{12}).*"
+		target_label  = "instance"
+	}
+
+	// A posição de leitura é guardada por container E pelos labels do alvo. Sem
+	// isto, o IP (__address__), que muda a cada reinício, faria o log inteiro
+	// ser relido.
+	rule {
+		action = "labelkeep"
+		regex  = "__meta_docker_container_id|service|instance"
+	}
+}
+
+loki.source.docker "containers" {
+	host             = "unix:///var/run/docker.sock"
+	targets          = discovery.relabel.containers.output
+	refresh_interval = "5s"
+	forward_to       = [loki.process.api.receiver]
+}
+
+loki.process "api" {
+	forward_to = [loki.write.loki.receiver]
+
+	stage.json {
+		expressions = {
+			time      = "",
+			level     = "",
+			requestId = "",
+			userId    = "",
+			event     = "",
+			route     = "",
+			status    = "",
+			context   = "",
+			ticketId  = "",
+		}
+	}
+
+	// O horário em que a API registrou, não o da coleta.
+	stage.timestamp {
+		source = "time"
+		format = "RFC3339Nano"
+	}
+
+	// Cada combinação de labels é um fluxo: só valores finitos.
+	stage.labels {
+		values = {level = ""}
+	}
+
+	// Campos de busca que não criam fluxos. Campo novo: aqui e no stage.json.
+	stage.structured_metadata {
+		values = {
+			requestId = "",
+			userId    = "",
+			event     = "",
+			route     = "",
+			status    = "",
+			context   = "",
+			ticketId  = "",
+		}
+	}
+}
+
+loki.write "loki" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}
