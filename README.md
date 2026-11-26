@@ -35,7 +35,7 @@ Simula produção na sua máquina: a mesma imagem da API roda em **3 réplicas**
 Pré-requisito: Docker com o plugin Compose v2 (`docker compose version`). O Compose lê o `.env` da raiz e exige `JWT_ACCESS_SECRET` (veja o `.env.example`).
 
 ```bash
-docker compose up -d --wait                   # build + postgres + migrate + 3 réplicas + Traefik + Prometheus + Grafana
+docker compose up -d --wait                   # build + postgres + migrate + 3 réplicas + Traefik + Prometheus + Loki + Alloy + Grafana
 docker compose --profile seed run --rm seed   # opcional: ADMIN + usuários e dados de teste
 ```
 
@@ -45,6 +45,7 @@ docker compose --profile seed run --rm seed   # opcional: ADMIN + usuários e da
 | http://localhost:8081 | Dashboard do Traefik (sem autenticação; só local)      |
 | http://localhost:9090 | Prometheus (sem autenticação; só nesta máquina)        |
 | http://localhost:3002 | Grafana: dashboards sem login (só nesta máquina)       |
+| http://localhost:12345 | Alloy: grafo da coleta de logs (só nesta máquina)     |
 | `localhost:5433`      | Postgres do ambiente (`treinadesk`/`treinadesk`)       |
 
 As réplicas não publicam porta; o acesso é sempre pelo balanceador. Para ver o rodízio, chame várias vezes `curl localhost:8080/health/live`: o campo `instance` muda a cada resposta.
@@ -107,6 +108,41 @@ docker compose logs --no-log-prefix api | jq -nR '[inputs | fromjson? | select(.
 ```
 
 Verificação no ambiente de produção local: `docker compose up -d --wait --build && scripts/verify-logs.sh` (não apaga dados; para uma réplica e a sobe de novo).
+
+### Coleta (Loki e Alloy)
+
+No ambiente de produção local, o [Alloy](https://grafana.com/docs/alloy/latest/) lê os logs das réplicas e os envia ao [Loki](https://grafana.com/docs/loki/latest/), que os guarda por 7 dias. Veja-os no dashboard **Logs** (http://localhost:3002/d/logs). Quem já tinha o ambiente no ar precisa de um `docker compose restart grafana prometheus` para carregar a fonte de dados e os alvos novos.
+
+```
+api x N --stdout--> Docker --docker.sock--> Alloy --> Loki <-- Grafana
+```
+
+- **O que é coletado**: só containers com o label `logs.collect=true`, hoje só a API. O log do Postgres traz o e-mail num cadastro duplicado (`DETAIL: Key (email)=...`) e o access log do Traefik, IP e URL; não os marque sem tratar isso.
+- **A linha é guardada inteira**, com o horário do campo `time`. Labels (criam fluxos, só valores finitos): `service`, `instance`, `level`. Metadados (só busca): `requestId`, `userId`, `event`, `route`, `status`, `context`, `ticketId`.
+- **Linhas "sem nível"** são texto fora do JSON, como um aviso do próprio Node no stderr: também são guardadas.
+- **Réplica que cai ao subir** também aparece: o Alloy lê os containers já encerrados.
+- **O que não se perde**: o que foi escrito com o Alloy parado ou recriado (ele guarda a posição no volume `alloydata`) e durante até 1 minuto de Loki fora. **O que se perde**: os logs de um container removido enquanto o Alloy estava parado. **O que pode repetir**: o Alloy guarda a posição pelo segundo, então, depois de reiniciar o Alloy ou uma réplica, as linhas do último segundo antes disso podem aparecer duas vezes.
+- **Coletor parado** não dá erro: os logs só deixam de chegar. O alerta `TargetDown` avisa (jobs `alloy` e `loki` do Prometheus).
+- **Números vêm das métricas**: com `LOG_LEVEL=warn` as linhas `info` somem do Loki, e os contadores continuam.
+- **Só para uso local**: o Alloy roda como root e lê o `docker.sock`, como o Prometheus. O Loki não tem autenticação e, por isso, não publica porta: a consulta passa pelo Grafana, e o visitante não inclui nem apaga logs.
+- **Verificação**: `docker compose up -d --wait --build && scripts/verify-loki.sh` (~4 min; não apaga volumes, mas para, escala e recria serviços).
+
+Consultas em LogQL, para o _Explore_ (entre como `admin`):
+
+```logql
+# a requisição inteira, em todas as réplicas
+{service="api"} | requestId="3fbdc607-bd02-47a3-97c7-cbb898761dc0"
+# erros e falhas de uma réplica
+{service="api", instance="5a34815795fd", level=~"error|fatal"}
+# tudo o que aconteceu com um ticket
+{service="api"} | ticketId="c8aba1ed-e87b-4214-a146-947478333e62"
+# logins recusados por senha errada
+{service="api"} | event="auth.login.failed" | json | reason="wrong_password"
+# requisições com mais de 1 segundo
+{service="api"} | context="HTTP" | json | durationMs > 1000
+# linhas por segundo, por nível (agregue sempre: sem o sum, cada requestId vira uma série)
+sum by (level) (rate({service="api"}[1m]))
+```
 
 ## Métricas
 
@@ -191,16 +227,20 @@ docker run --rm -v "$PWD/observability/prometheus:/p:ro" --entrypoint promtool \
 
 ## Dashboards
 
-O [Grafana](https://grafana.com/docs/grafana/latest/) do ambiente de produção local, em http://localhost:3002, exibe as métricas do Prometheus. Abre direto na Visão geral, **sem login**. Para ver os painéis com vida, rode o [simulador de carga](#simulador-de-carga).
+O [Grafana](https://grafana.com/docs/grafana/latest/) do ambiente de produção local, em http://localhost:3002, exibe as métricas do Prometheus e os logs do Loki. Abre direto na Visão geral, **sem login**. Para ver os painéis com vida, rode o [simulador de carga](#simulador-de-carga).
 
 | Dashboard       | Pergunta                        | Mostra                                                                    |
 | --------------- | ------------------------------- | ------------------------------------------------------------------------- |
 | **Visão geral** | A API está bem agora?           | tráfego, 5xx, p95, réplicas no ar e aptas, alertas (também nos gráficos)  |
 | **Instâncias**  | Qual réplica está mal, por quê? | tráfego, CPU, memória, event loop, GC e pool do banco, por réplica        |
 | **Negócio**     | O que acontece no helpdesk?     | fluxo de tickets, tempos, conflitos, comentários, logins e sessões        |
+| **Logs**        | Por que aconteceu?              | as linhas da API com filtros, volume por nível e eventos                  |
+
+**Da métrica ao log**: _Erros nos logs_, na Visão geral, abre os erros do mesmo período; em Instâncias, clique numa série para abrir os logs daquela réplica; em Logs, expanda uma linha e use _Ver a requisição inteira_. Os três primeiros dashboards não dependem do Loki.
 
 Todo painel tem uma descrição (o "i" ao lado do título). O que mais engana:
 
+- **Logs não é contagem oficial**: os gráficos servem para achar o momento; os números são os das métricas. Filtro vazio não esconde nada; rota, evento e `requestId` filtram por trecho.
 - **5xx e p95** usam as regras de gravação e os limites dos alertas, com janela de 2 minutos: painel e alerta mostram sempre o mesmo valor.
 - **"sem tráfego" não é 0%**: sem requisições, não há proporção a calcular.
 - **No ar x aptas**: uma réplica viva sem banco está no ar, mas fora do rodízio do balanceador.
@@ -224,7 +264,7 @@ A verificação completa usa o simulador, executa **toda** consulta dos painéis
 
 - **Alertas** são do Prometheus; o Grafana só os mostra (painel da Visão geral e _Alerting_).
 - **Sem internet**: nada é baixado nem enviado; plugins, telemetria e verificação de versão estão desligados.
-- **Só para uso local**: qualquer visitante lê tudo, inclusive a configuração do Prometheus. A porta só atende nesta máquina; não leve o acesso anônimo para produção.
+- **Só para uso local**: qualquer visitante lê tudo, inclusive os logs e as configurações do Prometheus e do Loki. A porta só atende nesta máquina; não leve o acesso anônimo para produção.
 
 ## Simulador de carga
 
